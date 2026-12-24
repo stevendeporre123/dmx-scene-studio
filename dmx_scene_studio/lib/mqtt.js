@@ -40,7 +40,7 @@ class HaMqtt {
       }
     });
     studio.on('data', () => this.publishAll());
-    studio.on('state', () => this.publishState());
+    studio.on('state', ({ step }) => step || this.publishState());
   }
 
   #setStatus(connected, error = this.error) {
@@ -81,8 +81,15 @@ class HaMqtt {
     const on = msg.state === undefined ? undefined : msg.state === 'ON';
     if (kind === 'master') return this.studio.setMaster({ on, level: msg.brightness }, msg.transition);
     if (kind === 'light') {
-      this.studio.setLight(id, { on, brightness: msg.brightness, color: msg.color, kelvin: msg.color_temp }, msg.transition);
+      const cmd = { on, brightness: msg.brightness, color: msg.color, kelvin: msg.color_temp };
+      if (id === 'all') this.studio.setAllLights(cmd, msg.transition);
+      else this.studio.setLight(id, cmd, msg.transition);
     }
+  }
+
+  #allMode() {
+    const color = this.studio.lamps().some((f) => F.lightMode(this.studio.profileOf(f)).startsWith('rgb'));
+    return color ? 'rgb' : 'brightness';
   }
 
   #entities() {
@@ -97,6 +104,12 @@ class HaMqtt {
         command_topic: `${BASE}/active/set`, state_topic: `${BASE}/active/state`,
       }],
     ];
+    if (this.studio.lamps().length > 1) {
+      list.push(['light', 'light_all', {
+        name: 'Alle spots', icon: 'mdi:spotlight-beam', schema: 'json', brightness: true, supported_color_modes: [this.#allMode()],
+        command_topic: `${BASE}/light/all/set`, state_topic: `${BASE}/light/all/state`,
+      }]);
+    }
     for (const s of scenes) {
       list.push(['scene', `scene_${s.id}`, {
         name: s.name, icon: s.icon || 'mdi:spotlight-beam', payload_on: 'ON', command_topic: `${BASE}/scene/${s.id}/set`,
@@ -150,14 +163,13 @@ class HaMqtt {
     };
     put(`${BASE}/active/state`, active === 'off' ? OFF_NAME : db.scenes.find((s) => s.id === active)?.name ?? 'None');
     put(`${BASE}/master/state`, JSON.stringify({ state: master.on ? 'ON' : 'OFF', brightness: master.level, color_mode: 'brightness' }));
-    for (const f of db.fixtures) {
-      const s = this.studio.lightState(f);
-      if (!s) continue;
-      const mode = F.lightMode(this.studio.profileOf(f));
+    const lights = this.studio.lamps().map((f) => [f.id, F.lightMode(this.studio.profileOf(f)), this.studio.lightState(f)]);
+    if (lights.length > 1) lights.push(['all', this.#allMode(), this.studio.allLightsState()]);
+    for (const [id, mode, s] of lights) {
       const msg = s.on
         ? { state: 'ON', color_mode: mode, brightness: s.brightness, color: s.color, color_temp: s.kelvin }
         : { state: 'OFF' };
-      put(`${BASE}/light/${f.id}/state`, JSON.stringify(msg));
+      put(`${BASE}/light/${id}/state`, JSON.stringify(msg));
     }
   }
 

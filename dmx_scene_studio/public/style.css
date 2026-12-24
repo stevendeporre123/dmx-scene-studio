@@ -54,7 +54,7 @@ form label :is(input, select), .switch { color: var(--text); }
 
 .acts { display: flex; gap: 6px; justify-content: flex-end; }
 .acts button { padding: 4px 10px; font-size: 14px; }
-.swatches { display: flex; gap: 4px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 4px; }
 .swatch { width: 24px; height: 24px; border-radius: 6px; border: 1px solid var(--line); display: inline-block; flex: none; }
 table.dataTable tbody tr.active > * { background: var(--active); }
 table.dataTable tbody td { vertical-align: middle; }
@@ -75,6 +75,14 @@ dialog h2 { padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .fixture { border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
 .fixture-head { display: flex; align-items: center; gap: 12px; }
 .fixture-head .switch { flex: 1; font-size: 15px; }
+.fixture-head strong { flex: 1; font-size: 15px; }
+.effect { display: grid; gap: 14px; }
+.effect .hint { margin: 0; }
+.colors { display: flex; flex-wrap: wrap; gap: 8px; }
+.color-step { display: inline-flex; }
+.color-step input { border-radius: 7px 0 0 7px; }
+.color-step button { border-left: 0; border-radius: 0 7px 7px 0; padding: 0 9px; }
+.link { padding-bottom: 8px; }
 .fixture .channels { margin-top: 12px; }
 .channels { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px 24px; align-items: start; }
 .channel { display: grid; grid-template-columns: 112px 1fr 68px; gap: 10px; align-items: center; }

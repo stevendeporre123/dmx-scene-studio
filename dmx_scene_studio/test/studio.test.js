@@ -79,3 +79,66 @@ test('armatuur verwijderen haalt het uit de scenes', () => {
   studio.activateScene(s.id);
   studio.stop();
 });
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const two = () => {
+  const s = setup();
+  s.second = s.studio.saveFixture({ name: 'Spot 2', profileId: s.spot.profileId, universe: 0, address: 8 });
+  return s;
+};
+const rgb = (studio, f) => studio.values(f).slice(4).join();
+
+test('kleurovergang loopt door, verschoven per spot, en stopt bij uit', async () => {
+  const { studio, spot, second } = two();
+  let publishes = 0;
+  studio.on('state', ({ step }) => step || publishes++);
+  const effect = { colors: ['#ff0000', '#00ff00', '#0000ff'], fade: 0.05, hold: 0.05, spread: true };
+  const s = studio.saveScene(scene({ [spot.id]: RED, [second.id]: RED }, { effect }));
+  studio.activateScene(s.id);
+  assert.deepEqual([rgb(studio, spot), rgb(studio, second)], ['255,0,0', '0,255,0']);
+  const before = publishes;
+  await wait(100);
+  assert.deepEqual([rgb(studio, spot), rgb(studio, second)], ['0,255,0', '0,0,255']);
+  assert.equal(publishes, before);
+  assert.equal(studio.active, s.id);
+  studio.setLight(second.id, { on: true, color: { r: 9, g: 9, b: 9 } });
+  await wait(100);
+  assert.equal(rgb(studio, second), '9,9,9');
+  assert.equal(rgb(studio, spot), '0,0,255');
+  studio.allOff(0);
+  await wait(120);
+  assert.equal(rgb(studio, spot), '0,0,0');
+  studio.stop();
+});
+
+test('annuleren van een voorbeeld hervat de lopende overgang; verwijderen stopt hem', async () => {
+  const { studio, spot } = setup();
+  const effect = { colors: ['#ff0000', '#00ff00'], fade: 0.05, hold: 0, spread: false };
+  const s = studio.saveScene(scene({ [spot.id]: RED }, { effect }));
+  studio.activateScene(s.id);
+  const snap = studio.snapshot();
+  studio.preview({ values: { [spot.id]: RED }, effect: null });
+  assert.equal(studio.effect, null);
+  studio.restore(snap);
+  assert.equal(studio.active, s.id);
+  assert.ok(studio.effect);
+  studio.deleteFixture(spot.id);
+  await wait(80);
+  assert.equal(studio.effect, null);
+  studio.deleteScene(s.id);
+  studio.stop();
+});
+
+test('alle spots samen: zelfde kleur en helderheid, ook na uit en aan', () => {
+  const { studio, spot, second } = two();
+  studio.setLight(spot.id, { on: true, brightness: 40, color: { r: 1, g: 2, b: 3 } });
+  studio.setLight(second.id, { on: true, brightness: 90, color: { r: 200, g: 0, b: 0 } });
+  studio.setAllLights({ on: false });
+  assert.equal(studio.allLightsState().on, false);
+  studio.setAllLights({ on: true });
+  assert.deepEqual(studio.values(spot), studio.values(second));
+  studio.setAllLights({ on: true, brightness: 77, color: { r: 0, g: 0, b: 255 } });
+  assert.deepEqual(studio.values(spot), [0, 0, 0, 77, 0, 0, 255]);
+  assert.deepEqual(studio.values(second), [0, 0, 0, 77, 0, 0, 255]);
+  studio.stop();
+});

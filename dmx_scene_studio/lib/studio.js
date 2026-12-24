@@ -37,6 +37,7 @@ class Studio extends EventEmitter {
     this.engine.setMaster(master.on ? master.level / 255 : 0);
     if (this.db.settings.restoreOnStart) this.engine.restore(this.runtime.data.values);
     else this.runtime.data.active = null;
+    this.effect = null; // lopende kleurovergang: { items: [{ fixture, values, slot }], colors, fade, hold, step, timer }
     this.engine.on('change', () => this.#stateChanged());
   }
 
@@ -84,6 +85,8 @@ class Studio extends EventEmitter {
   }
 
   #stateChanged() {
+    // Tussenstappen van een overgang niet bewaren of naar Home Assistant sturen: dat zou de schijf en database doen vollopen.
+    if (this.stepping) return this.emit('state', { step: true });
     const rt = this.runtime.data;
     rt.values = this.engine.snapshot();
     for (const f of this.db.fixtures) {
@@ -92,7 +95,7 @@ class Studio extends EventEmitter {
       if (light.on) rt.last[f.id] = { brightness: light.brightness, color: light.color, kelvin: light.kelvin };
     }
     this.runtime.saveSoon();
-    this.emit('state');
+    this.emit('state', { step: false });
   }
 
   #dataChanged() {
@@ -139,6 +142,7 @@ class Studio extends EventEmitter {
     this.db.profiles = profiles;
     this.#dataChanged();
     for (const [f, values] of users) this.#write(f, this.defaults(f).map((d, i) => values[i] ?? d));
+    this.#refreshEffect();
     return item;
   }
 
@@ -163,6 +167,7 @@ class Studio extends EventEmitter {
     this.db.fixtures = fixtures;
     this.#dataChanged();
     this.#write(item, values);
+    this.#refreshEffect();
     return item;
   }
 
@@ -173,6 +178,7 @@ class Studio extends EventEmitter {
     for (const s of this.db.scenes) delete s.values[id];
     delete this.runtime.data.last[id];
     this.#dataChanged();
+    this.#refreshEffect();
   }
 
   saveScene(input, id, activate = false) {
@@ -192,8 +198,71 @@ class Studio extends EventEmitter {
   deleteScene(id) {
     this.#find('scenes', id);
     this.db.scenes = this.db.scenes.filter((s) => s.id !== id);
-    if (this.active === id) this.runtime.data.active = null;
+    if (this.active === id) {
+      this.#stopEffect();
+      this.runtime.data.active = null;
+    }
     this.#dataChanged();
+  }
+
+  // ---- kleurovergangen ----
+  #stopEffect() {
+    clearTimeout(this.effect?.timer);
+    this.effect = null;
+  }
+
+  /** Na een wijziging aan armaturen of profielen: actieve overgang opnieuw opbouwen. */
+  #refreshEffect() {
+    if (!this.effect) return;
+    this.#stopEffect();
+    if (this.db.scenes.some((s) => s.id === this.active)) this.activateScene(this.active, 0.3);
+  }
+
+  #effectChannels() {
+    const { items, colors, step } = this.effect;
+    return items.flatMap(({ fixture, values, slot }) =>
+      this.#channels(fixture, F.applyColor(this.profileOf(fixture), values, colors[(step + slot) % colors.length])));
+  }
+
+  #nextStep(delay) {
+    const effect = this.effect;
+    effect.timer = setTimeout(() => {
+      effect.step = (effect.step + 1) % effect.colors.length;
+      this.stepping = true;
+      try {
+        this.engine.set(this.#effectChannels(), effect.fade * 1000);
+      } finally {
+        this.stepping = false;
+      }
+      this.#nextStep((effect.fade + effect.hold) * 1000);
+    }, delay);
+  }
+
+  /** Toont waarden per armatuur, met eventueel een doorlopende kleurovergang erbovenop. */
+  #show(sceneValues, effect, fadeMs) {
+    this.#stopEffect();
+    const channels = [];
+    const items = [];
+    for (const f of this.db.fixtures) {
+      const stored = sceneValues[f.id];
+      if (!stored) continue; // dit armatuur hoort niet bij de scene en blijft zoals het is
+      const values = this.defaults(f).map((d, i) => stored[i] ?? d);
+      if (effect && F.applyColor(this.profileOf(f), values, effect.colors[0])) {
+        items.push({ fixture: f, values, slot: effect.spread ? items.length : 0 });
+      } else channels.push(...this.#channels(f, values));
+    }
+    if (items.length) {
+      this.effect = { items, colors: effect.colors, fade: effect.fade, hold: effect.hold, step: 0 };
+      channels.push(...this.#effectChannels());
+      this.#nextStep(fadeMs + effect.hold * 1000);
+    }
+    this.engine.set(channels, fadeMs);
+  }
+
+  /** Voorbeeld van een nog niet bewaarde scene. */
+  preview({ values, effect }) {
+    this.#setActive(null);
+    this.#show(values, effect, 200);
   }
 
   // ---- uitvoer ----
@@ -203,19 +272,14 @@ class Studio extends EventEmitter {
 
   activateScene(id, fade) {
     const scene = this.#find('scenes', id);
-    const channels = [];
-    for (const f of this.db.fixtures) {
-      const stored = scene.values[f.id];
-      if (!stored) continue; // dit armatuur hoort niet bij de scene en blijft zoals het is
-      channels.push(...this.#channels(f, this.defaults(f).map((d, i) => stored[i] ?? d)));
-    }
     this.#setActive(id);
     const ms = (fade ?? scene.fade ?? this.db.settings.defaultFade) * 1000;
     if (!this.master.on) this.setMaster({ on: true }, fade);
-    this.engine.set(channels, ms);
+    this.#show(scene.values, scene.effect, ms);
   }
 
   allOff(fade = this.db.settings.defaultFade) {
+    this.#stopEffect();
     this.#setActive('off');
     this.engine.set(this.db.fixtures.flatMap((f) => this.#channels(f, this.defaults(f))), fade * 1000);
   }
@@ -225,7 +289,43 @@ class Studio extends EventEmitter {
     const p = this.profileOf(f);
     if (!F.lightMode(p)) throw new UserError('Dit armatuur heeft geen lichtkanalen');
     this.#setActive(null);
+    if (this.effect) {
+      this.effect.items = this.effect.items.filter((x) => x.fixture.id !== id);
+      if (!this.effect.items.length) this.#stopEffect();
+    }
     this.#write(f, F.applyLight(p, this.values(f), cmd, this.runtime.data.last[id]), fade * 1000);
+  }
+
+  lamps() {
+    return this.db.fixtures.filter((f) => F.lightMode(this.profileOf(f)));
+  }
+
+  /** Zet alle lampen gelijk: zelfde kleur en helderheid. */
+  setAllLights(cmd, fade = 0) {
+    // Eerst één gezamenlijk vertrekpunt bepalen, zodat "aan" of "dimmen" ook alle kleuren gelijk trekt.
+    const now = this.allLightsState();
+    const same = { ...cmd };
+    if (cmd.on !== false && cmd.brightness !== 0) {
+      const last = this.lamps().map((f) => this.runtime.data.last[f.id]).find((x) => x?.color) ?? {};
+      const { r, g, b } = now.color ?? last.color ?? { r: 255, g: 255, b: 255 };
+      same.brightness ??= now.on ? now.brightness : last.brightness ?? 255;
+      same.color ??= { r, g, b };
+    }
+    for (const f of this.lamps()) {
+      const rgbw = F.lightMode(this.profileOf(f)) === 'rgbw';
+      this.setLight(f.id, same.color && rgbw ? { ...same, color: { w: 0, ...same.color } } : same, fade);
+    }
+  }
+
+  allLightsState() {
+    const states = this.lamps().map((f) => this.lightState(f));
+    const lit = states.filter((s) => s.on);
+    const color = (lit.find((s) => s.color) ?? {}).color;
+    return {
+      on: lit.length > 0,
+      brightness: Math.max(0, ...lit.map((s) => s.brightness)),
+      color: color && { r: color.r, g: color.g, b: color.b },
+    };
   }
 
   setMaster({ on, level }, fade = 0.3) {
@@ -236,6 +336,7 @@ class Studio extends EventEmitter {
   }
 
   setRaw(channels) {
+    this.#stopEffect();
     this.#setActive(null);
     this.engine.set(channels, 0);
   }
@@ -245,8 +346,11 @@ class Studio extends EventEmitter {
   }
 
   restore({ active, values }) {
-    this.#setActive(this.db.scenes.some((s) => s.id === active) || active === 'off' ? active : null);
+    this.#stopEffect();
+    const scene = this.db.scenes.find((s) => s.id === active);
+    this.#setActive(scene || active === 'off' ? active : null);
     this.engine.restore(values, 300);
+    if (scene?.effect) this.activateScene(scene.id, 0.3);
   }
 
   lightState(fixture) {
@@ -262,9 +366,13 @@ class Studio extends EventEmitter {
     };
   }
 
-  start() { this.engine.start(); }
+  start() {
+    this.engine.start();
+    if (this.db.scenes.find((s) => s.id === this.active)?.effect) this.activateScene(this.active, 0.3);
+  }
 
   stop() {
+    this.#stopEffect();
     this.engine.stop();
     this.runtime.flush();
   }

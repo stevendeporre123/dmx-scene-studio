@@ -50,6 +50,16 @@ const name = { type: 'string', minLength: 1, maxLength: 60, pattern: '\\S' };
 const universe = { type: 'integer', minimum: 0, maximum: 32767 };
 const fade = { type: 'number', minimum: 0, maximum: 600 };
 const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+const sceneValues = { type: 'object', additionalProperties: { type: 'array', maxItems: 64, items: byte } };
+const effect = {
+  ...obj({
+    colors: { type: 'array', minItems: 2, maxItems: 16, items: { type: 'string', pattern: '^#[0-9a-fA-F]{6}$' } },
+    fade: { type: 'number', minimum: 0.2, maximum: 600 },
+    hold: { type: 'number', minimum: 0, maximum: 600 },
+    spread: { type: 'boolean' },
+  }),
+  type: ['object', 'null'],
+};
 const schemas = {
   settings: obj({ host: { type: 'string', maxLength: 253, pattern: '^[A-Za-z0-9.-]*$' }, defaultFade: fade, restoreOnStart: { type: 'boolean' } }),
   profile: obj({
@@ -65,8 +75,9 @@ const schemas = {
   fixture: obj({ name, profileId: { type: 'string' }, universe, address: { type: 'integer', minimum: 1, maximum: 512 } }),
   scene: obj({
     name, icon: { type: 'string', maxLength: 60, pattern: '^(mdi:[a-z0-9-]+)?$' }, fade,
-    values: { type: 'object', additionalProperties: { type: 'array', maxItems: 64, items: byte } },
-  }),
+    values: sceneValues, effect, linked: { type: 'boolean' },
+  }, ['name', 'icon', 'fade', 'values']),
+  preview: obj({ values: sceneValues, effect }),
   snapshot: obj({
     active: { type: ['string', 'null'] },
     values: { type: 'object', additionalProperties: { type: 'array', minItems: 512, maxItems: 512, items: byte } },
@@ -140,6 +151,7 @@ async function main() {
   app.post('/api/scenes/:id/activate', { schema: { body: schemas.fade } }, act((req) => studio.activateScene(req.params.id, req.body.fade)));
   app.post('/api/off', { schema: { body: schemas.fade } }, act((req) => studio.allOff(req.body.fade)));
   app.post('/api/master', { schema: { body: schemas.master } }, act((req) => studio.setMaster(req.body)));
+  app.post('/api/preview', { schema: { body: schemas.preview } }, act((req) => studio.preview(req.body)));
   app.get('/api/snapshot', () => studio.snapshot());
   app.post('/api/snapshot', { schema: { body: schemas.snapshot } }, act((req) => studio.restore(req.body)));
 

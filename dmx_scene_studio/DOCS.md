@@ -14,6 +14,14 @@
 
 De eerste universe is 0. Een tweede spot van 7 kanalen zet je op adres 8, een derde op 15.
 
+## Scenes met kleurovergang
+
+Kies in de scene-editor bij **Soort** voor "Kleurovergang". Stel de kleuren in, hoe lang elke overgang duurt en hoe lang een kleur blijft staan. De reeks blijft lopen tot je een andere scene kiest of een spot los bedient. De app stuurt de overgang zelf, dus alle spots lopen gelijk. Tijdens de overgang toont Home Assistant de beginkleur van elke lamp.
+
+## Spots samen bedienen
+
+Met "Spots samen bedienen" aan geldt één kleur en dimmer voor alle aangevinkte spots in de scene. In Home Assistant doet `light.dmx_alle_spots` hetzelfde, buiten een scene om.
+
 ## In Home Assistant
 
 De app maakt één apparaat "DMX Studio" met:
@@ -23,6 +31,7 @@ De app maakt één apparaat "DMX Studio" met:
 | Scene per scene | `scene.dmx_welkom` | Oproepen vanuit dashboards en automatiseringen |
 | Keuzelijst | `select.dmx_actieve_scene` | Toont de actieve scene; "Uit" dooft alles |
 | Lamp per armatuur | `light.dmx_spot_1` | Los bedienen, met kleur en helderheid |
+| Alle spots | `light.dmx_alle_spots` | Alle spots dezelfde kleur en helderheid geven (vanaf twee spots) |
 | Master | `light.dmx_master` | Alles samen dimmen of doven |
 
 ```yaml

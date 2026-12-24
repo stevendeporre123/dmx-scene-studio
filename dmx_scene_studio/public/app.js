@@ -145,6 +145,107 @@ function startValues(fixture) {
   return p.channels.map((c) => start[c.type] ?? c.default);
 }
 
+const RGB = ['red', 'green', 'blue'];
+const rgbOf = (color) => [1, 3, 5].map((n) => parseInt(color.slice(n, n + 2), 16));
+const hasRgb = (p) => RGB.every((t) => byType(p, t) >= 0);
+const RAINBOW = ['#ff0000', '#ffff00', '#00ff00', '#00ffff', '#0000ff', '#ff00ff'];
+
+/** Kleurkiezer en schuifregelaars voor één set kanaalwaarden. onChange krijgt de gewijzigde kanaalindexen. */
+function valueEditor(p, values, label, onChange) {
+  const preview = swatch(cssColor(p, values), 'Kleur');
+  const picker = hasRgb(p) ? h('input', { type: 'color', 'aria-label': `Kleur van ${label}`, oninput: () => pick(picker.value) }) : null;
+  const refresh = () => {
+    preview.style.background = cssColor(p, values);
+    if (picker) picker.value = hex(...RGB.map((t) => values[byType(p, t)]));
+  };
+  const change = (idx, vals) => {
+    idx.forEach((i, n) => (values[i] = vals[n]));
+    refresh();
+    onChange(idx);
+  };
+  const rows = p.channels.map((c, i) => channelRow(c.name, values[i], (v) => change([i], [v]), c.ranges));
+  const pick = (color) => {
+    const idx = RGB.map((t) => byType(p, t));
+    const vals = rgbOf(color);
+    const dim = byType(p, 'dimmer');
+    if (dim >= 0 && values[dim] === 0) {
+      idx.push(dim);
+      vals.push(255);
+    }
+    change(idx, vals);
+    idx.forEach((i) => rows[i].show(values[i]));
+  };
+  refresh();
+  return {
+    preview, picker,
+    channels: h('div', { className: 'channels' }, rows),
+    set(next) {
+      next.forEach((v, i) => {
+        values[i] = v;
+        rows[i].show(v);
+      });
+      refresh();
+    },
+    /** Bij een kleurovergang bepalen de stappen de kleur, dus verdwijnen de RGB-regelaars. */
+    hideColor(hidden) {
+      if (picker) picker.hidden = hidden;
+      preview.hidden = hidden;
+      if (picker) p.channels.forEach((c, i) => (rows[i].hidden = hidden && [...RGB, 'mode'].includes(c.type)));
+    },
+  };
+}
+
+/** Vertaalt de waarden van het ene profiel naar een ander, zodat beide zoveel mogelijk hetzelfde tonen. */
+function translate(from, values, to, current) {
+  if (from.id === to.id) return [...values];
+  const get = (type) => values[byType(from, type)];
+  const colorMax = Math.max(0, ...['red', 'green', 'blue', 'white', 'amber', 'uv', 'warm', 'cool'].map((t) => get(t) ?? 0));
+  const level = get('dimmer') ?? (hasRgb(to) ? 255 : colorMax);
+  const scale = byType(to, 'dimmer') < 0 ? level / 255 : 1;
+  return to.channels.map((c, i) => {
+    if (c.type === 'dimmer') return level;
+    if (['red', 'green', 'blue', 'white', 'amber', 'uv', 'warm', 'cool'].includes(c.type)) {
+      const v = get(c.type) ?? (hasRgb(to) ? 0 : level);
+      return Math.round(v * scale);
+    }
+    return current[i];
+  });
+}
+
+function effectEditor(effect, onChange) {
+  const list = h('div', { className: 'colors' });
+  const add = h('button', { type: 'button', onclick: () => { addColor('#ffffff'); onChange(); } }, 'Kleur toevoegen');
+  const sync = () => {
+    const n = list.children.length;
+    list.querySelectorAll('button').forEach((b) => (b.disabled = n <= 2));
+    add.disabled = n >= 16;
+  };
+  const addColor = (color) => {
+    const item = h('span', { className: 'color-step' },
+      h('input', { type: 'color', value: color, 'aria-label': 'Kleur in de reeks', oninput: onChange }),
+      h('button', { type: 'button', 'aria-label': 'Kleur verwijderen', title: 'Kleur verwijderen', onclick: () => { item.remove(); sync(); onChange(); } }, '×'));
+    list.append(item);
+    sync();
+  };
+  (effect?.colors ?? RAINBOW).forEach(addColor);
+  const num = (value, min) => h('input', { type: 'number', min, max: 600, step: 0.1, required: true, value, oninput: onChange });
+  const fade = num(effect?.fade ?? 5, 0.2);
+  const hold = num(effect?.hold ?? 0, 0);
+  const spread = h('select', { onchange: onChange },
+    h('option', { value: '' }, 'Alle spots dezelfde kleur'), h('option', { value: '1' }, 'Elke spot een kleur verder'));
+  spread.value = effect?.spread ? '1' : '';
+  return {
+    el: h('div', { className: 'fixture effect' },
+      h('p', { className: 'hint' }, 'De spots lopen de kleuren van links naar rechts af en beginnen dan opnieuw.'),
+      h('div', { className: 'row' }, list, add),
+      h('div', { className: 'cols' }, h('label', {}, 'Verdeling', spread), h('label', {}, 'Overgang per kleur (seconden)', fade), h('label', {}, 'Vasthouden (seconden)', hold))),
+    valid: () => fade.checkValidity() && hold.checkValidity(),
+    read: () => ({
+      colors: [...list.querySelectorAll('input')].map((i) => i.value), fade: Number(fade.value), hold: Number(hold.value), spread: spread.value === '1',
+    }),
+  };
+}
+
 async function editScene(scene, isCopy = false) {
   const isNew = !scene || isCopy;
   const before = await api('GET', 'snapshot');
@@ -152,85 +253,127 @@ async function editScene(scene, isCopy = false) {
   const icon = h('input', { value: scene?.icon || 'mdi:spotlight-beam', pattern: 'mdi:[a-z0-9\\-]+', title: 'Bijvoorbeeld mdi:spotlight-beam' });
   const fade = h('input', { type: 'number', min: 0, max: 600, step: 0.1, required: true, value: scene?.fade ?? data.settings.defaultFade });
   const live = h('input', { type: 'checkbox', checked: true });
+  const kind = h('select', {}, h('option', { value: '' }, 'Vaste kleuren'), h('option', { value: '1' }, 'Kleurovergang'));
+  kind.value = scene?.effect ? '1' : '';
+  const linked = h('input', { type: 'checkbox', checked: scene ? !!scene.linked : true });
+  const several = data.fixtures.length > 1;
 
   const cards = data.fixtures.map((f) => {
     const p = profileOf(f);
     const stored = scene?.values[f.id];
     const values = stored ? p.channels.map((c, i) => stored[i] ?? c.default) : startValues(f);
     const include = h('input', { type: 'checkbox', checked: !scene || !!stored });
-    const preview = swatch(cssColor(p, values), 'Kleur');
-    const rgb = ['red', 'green', 'blue'].map((t) => byType(p, t));
-    const picker = rgb.every((i) => i >= 0)
-      ? h('input', { type: 'color', 'aria-label': `Kleur van ${f.name}`, oninput: () => pick(picker.value) })
-      : null;
-
-    const push = (idx) => live.checked && include.checked && sendRaw(idx.map((i) => [f.universe, f.address + i, values[i]]));
-    const refresh = () => {
-      preview.style.background = cssColor(p, values);
-      if (picker) picker.value = hex(...rgb.map((i) => values[i]));
-    };
-    const change = (idx, vals) => {
-      idx.forEach((i, n) => (values[i] = vals[n]));
-      refresh();
-      push(idx);
-    };
-    const rows = p.channels.map((c, i) => channelRow(c.name, values[i], (v) => change([i], [v]), c.ranges));
-    const pick = (color) => {
-      const idx = [...rgb];
-      const vals = [1, 3, 5].map((n) => parseInt(color.slice(n, n + 2), 16));
-      const dim = byType(p, 'dimmer');
-      if (dim >= 0 && values[dim] === 0) {
-        idx.push(dim);
-        vals.push(255);
-      }
-      change(idx, vals);
-      idx.forEach((i) => rows[i].show(values[i]));
-    };
-    const channels = h('div', { className: 'channels' }, rows);
-    const toggle = () => {
-      channels.hidden = !include.checked;
-      if (picker) picker.disabled = !include.checked;
-    };
+    const card = { f, p, values, include };
+    card.editor = valueEditor(p, values, f.name, (idx) => push(card, idx));
+    card.el = h('div', { className: 'fixture' },
+      h('div', { className: 'fixture-head' }, card.editor.preview, h('label', { className: 'switch' }, include, f.name), card.editor.picker),
+      card.editor.channels);
     include.addEventListener('change', () => {
-      toggle();
-      if (include.checked) pushAll();
-      else if (live.checked) {
+      if (include.checked && isLinked()) follow();
+      layout();
+      if (!live.checked) return;
+      if (!include.checked) {
         const old = before.values[f.universe];
         sendRaw(values.map((_, i) => [f.universe, f.address + i, old?.[f.address + i - 1] ?? 0]));
       }
+      pushAll();
     });
-    const pushAll = () => push(values.map((_, i) => i));
-    toggle();
-    refresh();
-    const el = h('div', { className: 'fixture' },
-      h('div', { className: 'fixture-head' }, preview, h('label', { className: 'switch' }, include, f.name), picker), channels);
-    return { f, el, include, values, pushAll };
+    return card;
   });
+  const isLinked = () => several && linked.checked;
+  const included = () => cards.filter((c) => c.include.checked);
+  const collect = () => Object.fromEntries(included().map((c) => [c.f.id, c.values]));
 
-  const undo = () => api('POST', 'snapshot', before);
+  // ---- gezamenlijke bediening ----
+  const lead = included()[0] ?? cards[0];
+  const group = { p: lead.p, values: [...lead.values] };
+  const follow = () => cards.forEach((c) => c.include.checked && c.editor.set(translate(group.p, group.values, c.p, c.values)));
+  group.editor = valueEditor(group.p, group.values, 'alle spots', () => {
+    follow();
+    pushAll();
+  });
+  group.el = h('div', { className: 'fixture' },
+    h('div', { className: 'fixture-head' }, group.editor.preview, h('strong', {}, 'Alle aangevinkte spots'), group.editor.picker), group.editor.channels);
+
+  // ---- live op de spots ----
+  const effect = effectEditor(scene?.effect, () => pushAll());
+  let previewTimer;
+  const push = (card, idx) => {
+    if (!live.checked || !card.include.checked) return;
+    if (kind.value) pushAll();
+    else sendRaw(idx.map((i) => [card.f.universe, card.f.address + i, card.values[i]]));
+  };
+  const pushAll = () => {
+    if (!live.checked) return;
+    if (!kind.value) {
+      included().forEach((c) => push(c, c.values.map((_, i) => i)));
+      return;
+    }
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(run(async () => {
+      if (effect.valid()) await api('POST', 'preview', { values: collect(), effect: effect.read() });
+    }), 200);
+  };
+  const undo = async () => {
+    clearTimeout(previewTimer);
+    await api('POST', 'snapshot', before);
+  };
+  const layout = () => {
+    const moving = !!kind.value;
+    effect.el.hidden = !moving;
+    group.el.hidden = !isLinked();
+    group.editor.hideColor(moving);
+    for (const c of cards) {
+      c.editor.hideColor(moving);
+      const own = c.include.checked && !isLinked();
+      c.editor.channels.hidden = !own;
+      if (c.editor.picker && !own) c.editor.picker.hidden = true;
+    }
+  };
+  kind.addEventListener('change', () => {
+    layout();
+    pushAll();
+  });
+  linked.addEventListener('change', () => {
+    if (linked.checked) {
+      group.editor.set(translate((included()[0] ?? cards[0]).p, (included()[0] ?? cards[0]).values, group.p, group.values));
+      follow();
+      pushAll();
+    }
+    layout();
+  });
   live.addEventListener('change', run(async () => {
-    if (live.checked) cards.forEach((c) => c.pushAll());
+    if (live.checked) pushAll();
     else await undo();
   }));
 
   const body = [
-    h('div', { className: 'cols' }, h('label', {}, 'Naam', name), h('label', {}, 'Pictogram in Home Assistant', icon), h('label', {}, 'Fade (seconden)', fade)),
+    h('div', { className: 'cols' }, h('label', {}, 'Naam', name), h('label', {}, 'Pictogram in Home Assistant', icon), h('label', {}, 'Fade-in (seconden)', fade)),
+    h('div', { className: 'row' }, h('label', {}, 'Soort', kind), several ? h('label', { className: 'switch link' }, linked, 'Spots samen bedienen') : null),
+    effect.el,
+    group.el,
     h('p', { className: 'hint' }, 'Uitgevinkte armaturen blijven zoals ze zijn wanneer je de scene oproept.'),
     ...cards.map((c) => c.el),
   ];
+  if (isLinked()) follow();
+  layout();
   openForm('#d-scene', isNew ? 'Nieuwe scene' : `Scene "${scene.name}"`, body, {
     extra: h('label', { className: 'switch' }, live, 'Live op de spots'),
     onCancel: run(undo),
     onSave: async () => {
-      const values = Object.fromEntries(cards.filter((c) => c.include.checked).map((c) => [c.f.id, c.values]));
+      const values = collect();
       if (!Object.keys(values).length) throw new Error('Kies minstens één armatuur');
-      const payload = { name: name.value.trim(), icon: icon.value, fade: Number(fade.value), values };
+      if (kind.value && !included().some((c) => hasRgb(c.p))) throw new Error('Een kleurovergang heeft minstens één RGB-spot nodig');
+      clearTimeout(previewTimer);
+      const payload = {
+        name: name.value.trim(), icon: icon.value, fade: Number(fade.value), values, linked: isLinked(), effect: kind.value ? effect.read() : null,
+      };
       const query = live.checked ? '?activate=1' : '';
       await (isNew ? api('POST', `scenes${query}`, payload) : api('PUT', `scenes/${scene.id}${query}`, payload));
       toast('Scene opgeslagen');
     },
   });
-  cards.forEach((c) => c.pushAll());
+  pushAll();
   if (isNew) name.select();
 }
 
@@ -337,10 +480,12 @@ function makeTable(id, empty, columns, order) {
 }
 function initTables() {
   makeTable('scenes', 'Nog geen scenes. Maak er een met "Nieuwe scene".', [
-    { title: 'Kleuren', orderable: false, render: node((s) => h('div', { className: 'swatches' }, data.fixtures.filter((f) => s.values[f.id])
-      .map((f) => swatch(cssColor(profileOf(f), s.values[f.id]), f.name)))) },
+    { title: 'Kleuren', orderable: false, render: node((s) => h('div', { className: 'swatches' }, s.effect
+      ? s.effect.colors.map((c) => swatch(c, 'Stap in de overgang'))
+      : data.fixtures.filter((f) => s.values[f.id]).map((f) => swatch(cssColor(profileOf(f), s.values[f.id]), f.name)))) },
     { title: 'Naam', render: text((s) => s.name) },
-    { title: 'Fade', render: (d, type, s) => (type === 'display' ? `${String(s.fade).replace('.', ',')} s` : s.fade) },
+    { title: 'Soort', render: text((s) => (s.effect ? 'Kleurovergang' : 'Vast')) },
+    { title: 'Fade-in', render: (d, type, s) => (type === 'display' ? `${String(s.fade).replace('.', ',')} s` : s.fade) },
     { title: '', orderable: false, render: node((s) => acts(
       btn('Activeer', () => api('POST', `scenes/${s.id}/activate`, {}), 'primary'),
       btn('Bewerk', () => editScene(s)),

@@ -146,7 +146,21 @@ function applyLight(profile, values, cmd, last = {}) {
   return next;
 }
 
+/** Zet rood, groen en blauw; laat de rest staan. null = dit armatuur kan geen kleur tonen. */
+function applyColor(profile, values, hex) {
+  const rgb = [1, 3, 5].map((n) => parseInt(hex.slice(n, n + 2), 16));
+  const idx = ['red', 'green', 'blue'].map((t) => indexes(profile, t));
+  if (idx.some((list) => !list.length)) return null;
+  const next = [...values];
+  idx.forEach((list, n) => list.forEach((i) => (next[i] = rgb[n])));
+  // Een ingebouwd programma van de spot zou de kleuren overnemen.
+  profile.channels.forEach((c, i) => {
+    if (c.type === 'mode') next[i] = c.default;
+  });
+  return next;
+}
+
 module.exports = {
   CHANNEL_TYPES, SNAP_TYPES, DEFAULT_PROFILES, MIN_K, MAX_K,
-  intensityIndexes, lightMode, readLight, applyLight,
+  intensityIndexes, lightMode, readLight, applyLight, applyColor,
 };
