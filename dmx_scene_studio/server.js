@@ -116,7 +116,13 @@ async function main() {
     reply.code(code).send({ message: err.validation ? `Ongeldige invoer: ${err.message}` : err.message });
   });
 
-  app.register(require('@fastify/static'), { root: path.join(__dirname, 'public'), cacheControl: true, maxAge: 0 });
+  app.register(require('@fastify/static'), {
+    root: path.join(__dirname, 'public'), index: false, cacheControl: false,
+    setHeaders: (reply) => reply.header('cache-control', 'no-store'),
+  });
+  // Versie in elke bestandslink: een browser of proxy (bv. Cloudflare) kan na een update geen oude bestanden meer tonen.
+  const index = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8').replaceAll('__VERSION__', version);
+  app.get('/', (req, reply) => reply.type('text/html; charset=utf-8').header('cache-control', 'no-store').send(index));
   const vendor = {
     'dataTables.js': 'datatables.net/js/dataTables.min.js',
     'dataTables.dt.js': 'datatables.net-dt/js/dataTables.dataTables.min.js',

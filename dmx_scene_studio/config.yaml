@@ -1,5 +1,5 @@
 name: DMX Scene Studio
-version: "0.2.0"
+version: "0.2.1"
 slug: dmx_scene_studio
 description: Maak, test en bewaar DMX-scenes via Art-Net en gebruik ze in Home Assistant
 arch:

@@ -575,6 +575,8 @@ function renderData() {
 
 async function load() {
   data = await api('GET', 'data');
+  // De app is bijgewerkt terwijl deze pagina openstond.
+  if (data.status.version !== document.documentElement.dataset.version && !$('dialog[open]')) return location.reload();
   renderData();
 }
 
