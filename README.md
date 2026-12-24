@@ -3,12 +3,14 @@
 Home Assistant-app om DMX-scenes te maken, live te testen en te bewaren via een Art-Net-controller.
 De app zelf staat in `dmx_scene_studio/`, de handleiding in [DOCS.md](dmx_scene_studio/DOCS.md).
 
-## Installeren als lokale app
+## Installeren
 
-1. Open in Home Assistant de gedeelde map `local_apps` (via de app Samba share; in SSH is dat `/local_apps`). Op oudere versies heet die map `addons`.
-2. Kopieer de map `dmx_scene_studio` erin.
-3. Ga naar **Instellingen → Apps → App store**, menu rechtsboven, **Controleer op updates**.
-4. Open **DMX Scene Studio** onder de lokale apps en kies **Installeren** en daarna **Starten**. De eerste keer bouwt Home Assistant de app zelf; daarvoor is internet nodig.
+Nodig: Home Assistant OS met de app **Mosquitto broker** en de integratie **MQTT**.
+
+1. Ga naar **Instellingen → Apps → App store**, menu rechtsboven, **Repositories**.
+2. Voeg `https://github.com/stevendeporre123/dmx-scene-studio` toe.
+3. Open **DMX Scene Studio**, kies **Installeren** en daarna **Starten**. Home Assistant bouwt de app zelf; daarvoor is internet nodig.
+4. Zet **Toon in zijbalk** aan.
 
 ## Ontwikkelen
 
