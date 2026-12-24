@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DMX Scene Studio</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="vendor/dataTables.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>DMX Scene Studio</h1>
+    <div id="chips"></div>
+    <div class="master">
+      <label class="switch"><input type="checkbox" id="master-on"> Master</label>
+      <input type="range" id="master-level" min="1" max="255" aria-label="Masterhelderheid">
+      <output id="master-out"></output>
+      <button id="all-off">Alles uit</button>
+    </div>
+  </header>
+  <nav id="tabs" role="tablist">
+    <button role="tab" data-tab="scenes">Scenes</button>
+    <button role="tab" data-tab="fixtures">Armaturen</button>
+    <button role="tab" data-tab="profiles">Profielen</button>
+    <button role="tab" data-tab="tester">Kanaaltester</button>
+    <button role="tab" data-tab="settings">Instellingen</button>
+  </nav>
+  <main>
+    <div id="notice" hidden></div>
+    <section data-panel="scenes">
+      <div class="bar"><h2>Scenes</h2><button class="primary" id="new-scene">Nieuwe scene</button></div>
+      <table id="t-scenes" class="display"></table>
+    </section>
+    <section data-panel="fixtures">
+      <div class="bar"><h2>Armaturen</h2><button class="primary" id="new-fixture">Nieuw armatuur</button></div>
+      <table id="t-fixtures" class="display"></table>
+    </section>
+    <section data-panel="profiles">
+      <div class="bar"><h2>Profielen</h2><button class="primary" id="new-profile">Nieuw profiel</button></div>
+      <p class="hint">Een profiel beschrijft welk DMX-kanaal van een spot wat doet. Je vindt die tabel in de handleiding van de spot.</p>
+      <table id="t-profiles" class="display"></table>
+    </section>
+    <section data-panel="tester">
+      <div class="bar"><h2>Kanaaltester</h2><button id="tester-reset">Terug naar vorige stand</button></div>
+      <p class="hint">Schuif rechtstreeks met DMX-kanalen om uit te zoeken op welk adres een spot staat en wat elk kanaal doet.</p>
+      <div class="row">
+        <label>Universe <input type="number" id="tester-universe" min="0" max="32767" value="0"></label>
+        <label>Vanaf kanaal <input type="number" id="tester-start" min="1" max="512" value="1"></label>
+      </div>
+      <div id="tester-faders" class="channels"></div>
+    </section>
+    <section data-panel="settings">
+      <h2>Instellingen</h2>
+      <form id="settings-form">
+        <label>IP-adres van de Art-Net-controller
+          <span class="row"><input name="host" placeholder="192.168.1.50" autocomplete="off"><button type="button" id="discover">Zoek controllers</button></span>
+        </label>
+        <div id="found"></div>
+        <label>Standaard fade (seconden) <input name="defaultFade" type="number" min="0" max="600" step="0.1" required></label>
+        <label class="switch"><input name="restoreOnStart" type="checkbox"> Laatste stand herstellen na een herstart</label>
+        <div><button class="primary">Opslaan</button></div>
+      </form>
+      <p class="hint" id="version"></p>
+    </section>
+  </main>
+
+  <dialog id="d-scene" class="wide"><form method="dialog"></form></dialog>
+  <dialog id="d-fixture"><form method="dialog"></form></dialog>
+  <dialog id="d-profile" class="wide"><form method="dialog"></form></dialog>
+  <dialog id="d-confirm"><form method="dialog"></form></dialog>
+  <div id="toast" role="status" hidden></div>
+
+  <script src="vendor/dataTables.js"></script>
+  <script src="vendor/dataTables.dt.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

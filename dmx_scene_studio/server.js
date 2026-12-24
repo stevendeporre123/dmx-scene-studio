@@ -1,0 +1,220 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const fastify = require('fastify');
+const { WebSocketServer } = require('ws');
+const { ArtNet } = require('./lib/artnet');
+const { Studio } = require('./lib/studio');
+const { HaMqtt } = require('./lib/mqtt');
+const { CHANNEL_TYPES } = require('./lib/fixtures');
+const { version } = require('./package.json');
+
+const log = {
+  info: (m) => console.log(`${new Date().toISOString()} INFO  ${m}`),
+  warn: (m) => console.warn(`${new Date().toISOString()} WARN  ${m}`),
+  error: (m) => console.error(`${new Date().toISOString()} ERROR ${m}`),
+};
+
+const TOKEN = process.env.SUPERVISOR_TOKEN;
+const DATA_DIR = process.env.DATA_DIR || '/data';
+const INGRESS_IP = '172.30.32.2';
+
+async function supervisor(endpoint) {
+  const res = await fetch(`http://supervisor${endpoint}`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  const body = await res.json();
+  if (!res.ok || body.result !== 'ok') throw new Error(body.message || `HTTP ${res.status}`);
+  return body.data;
+}
+
+async function findPort() {
+  if (!TOKEN) return Number(process.env.PORT) || 8099;
+  const info = await supervisor('/addons/self/info');
+  return info.ingress_port;
+}
+
+async function findMqtt() {
+  const file = path.join(DATA_DIR, 'options.json');
+  const o = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const host = o.mqtt_host || process.env.MQTT_HOST;
+  if (host) {
+    return { url: `mqtt://${host}:${o.mqtt_port || process.env.MQTT_PORT || 1883}`, username: o.mqtt_username, password: o.mqtt_password };
+  }
+  if (!TOKEN) return null;
+  const s = await supervisor('/services/mqtt');
+  return { url: `${s.ssl ? 'mqtts' : 'mqtt'}://${s.host}:${s.port}`, username: s.username, password: s.password };
+}
+
+// ---- invoervalidatie ----
+const byte = { type: 'integer', minimum: 0, maximum: 255 };
+const name = { type: 'string', minLength: 1, maxLength: 60, pattern: '\\S' };
+const universe = { type: 'integer', minimum: 0, maximum: 32767 };
+const fade = { type: 'number', minimum: 0, maximum: 600 };
+const obj = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
+const schemas = {
+  settings: obj({ host: { type: 'string', maxLength: 253, pattern: '^[A-Za-z0-9.-]*$' }, defaultFade: fade, restoreOnStart: { type: 'boolean' } }),
+  profile: obj({
+    name,
+    channels: {
+      type: 'array', minItems: 1, maxItems: 64,
+      items: obj({
+        name, type: { enum: Object.keys(CHANNEL_TYPES) }, default: byte,
+        ranges: { type: 'array', maxItems: 64, items: obj({ from: byte, label: name }) },
+      }, ['name', 'type', 'default']),
+    },
+  }),
+  fixture: obj({ name, profileId: { type: 'string' }, universe, address: { type: 'integer', minimum: 1, maximum: 512 } }),
+  scene: obj({
+    name, icon: { type: 'string', maxLength: 60, pattern: '^(mdi:[a-z0-9-]+)?$' }, fade,
+    values: { type: 'object', additionalProperties: { type: 'array', maxItems: 64, items: byte } },
+  }),
+  snapshot: obj({
+    active: { type: ['string', 'null'] },
+    values: { type: 'object', additionalProperties: { type: 'array', minItems: 512, maxItems: 512, items: byte } },
+  }),
+  fade: obj({ fade }, []),
+  master: obj({ on: { type: 'boolean' }, level: byte }, []),
+};
+
+function validRaw(list) {
+  return Array.isArray(list) && list.length <= 512 && list.every((c) => Array.isArray(c) && c.every(Number.isInteger)
+    && c[0] >= 0 && c[0] <= 32767 && c[1] >= 1 && c[1] <= 512 && c[2] >= 0 && c[2] <= 255);
+}
+
+async function main() {
+  const artnet = new ArtNet(log);
+  await artnet.open();
+  const studio = new Studio({ dataDir: DATA_DIR, artnet });
+  let ha = null;
+  let mqttHint = null;
+
+  const status = () => ({
+    version,
+    artnet: { host: studio.db.settings.host, error: artnet.lastError },
+    mqtt: { connected: ha?.connected ?? false, error: ha ? ha.error : mqttHint },
+  });
+
+  const app = fastify({ ajv: { customOptions: { coerceTypes: false } } });
+  // Met host_network staat de poort open op het LAN; alleen Home Assistant (ingress) mag binnen.
+  const allowed = (req) => !TOKEN || req.socket.remoteAddress?.replace('::ffff:', '') === INGRESS_IP;
+  app.addHook('onRequest', async (req, reply) => {
+    if (!allowed(req.raw)) return reply.code(403).send({ message: 'Alleen toegankelijk via Home Assistant' });
+  });
+  app.setErrorHandler((err, req, reply) => {
+    const code = err.statusCode ?? 500;
+    if (code >= 500) log.error(err.stack);
+    reply.code(code).send({ message: err.validation ? `Ongeldige invoer: ${err.message}` : err.message });
+  });
+
+  app.register(require('@fastify/static'), { root: path.join(__dirname, 'public'), cacheControl: true, maxAge: 0 });
+  const vendor = {
+    'dataTables.js': 'datatables.net/js/dataTables.min.js',
+    'dataTables.dt.js': 'datatables.net-dt/js/dataTables.dataTables.min.js',
+    'dataTables.css': 'datatables.net-dt/css/dataTables.dataTables.min.css',
+  };
+  for (const [url, file] of Object.entries(vendor)) {
+    const body = fs.readFileSync(path.join(__dirname, 'node_modules', file));
+    app.get(`/vendor/${url}`, (req, reply) =>
+      reply.type(url.endsWith('.css') ? 'text/css' : 'text/javascript').header('cache-control', 'max-age=86400').send(body));
+  }
+
+  app.get('/api/data', () => ({ ...studio.db, channelTypes: CHANNEL_TYPES, state: studio.state(), status: status() }));
+  app.put('/api/settings', { schema: { body: schemas.settings } }, (req) => studio.saveSettings(req.body));
+  app.post('/api/discover', () => artnet.discover());
+
+  const crud = (url, schema, save, remove) => {
+    app.post(`/api/${url}`, { schema: { body: schema } }, (req) => save(req.body, undefined, req.query));
+    app.put(`/api/${url}/:id`, { schema: { body: schema } }, (req) => save(req.body, req.params.id, req.query));
+    app.delete(`/api/${url}/:id`, (req) => {
+      remove(req.params.id);
+      return { ok: true };
+    });
+  };
+  crud('profiles', schemas.profile, (b, id) => studio.saveProfile(b, id), (id) => studio.deleteProfile(id));
+  crud('fixtures', schemas.fixture, (b, id) => studio.saveFixture(b, id), (id) => studio.deleteFixture(id));
+  crud('scenes', schemas.scene, (b, id, q) => studio.saveScene(b, id, q.activate === '1'), (id) => studio.deleteScene(id));
+
+  const act = (fn) => (req) => {
+    fn(req);
+    return { ok: true };
+  };
+  app.post('/api/scenes/:id/activate', { schema: { body: schemas.fade } }, act((req) => studio.activateScene(req.params.id, req.body.fade)));
+  app.post('/api/off', { schema: { body: schemas.fade } }, act((req) => studio.allOff(req.body.fade)));
+  app.post('/api/master', { schema: { body: schemas.master } }, act((req) => studio.setMaster(req.body)));
+  app.get('/api/snapshot', () => studio.snapshot());
+  app.post('/api/snapshot', { schema: { body: schemas.snapshot } }, act((req) => studio.restore(req.body)));
+
+  // ---- live updates ----
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  app.server.on('upgrade', (req, socket, head) => {
+    if (!allowed(req) || !req.url.split('?')[0].endsWith('/ws')) return socket.destroy();
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws));
+  });
+  const broadcast = (msg) => {
+    const text = JSON.stringify(msg);
+    for (const ws of wss.clients) if (ws.readyState === ws.OPEN) ws.send(text);
+  };
+  wss.on('connection', (ws) => {
+    ws.on('error', (err) => log.warn(`WebSocket: ${err.message}`));
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw);
+        if (msg.type === 'set' && validRaw(msg.channels)) studio.setRaw(msg.channels);
+      } catch (err) {
+        log.warn(`WebSocket-bericht genegeerd: ${err.message}`);
+      }
+    });
+  });
+  let pending = null;
+  studio.on('state', () => {
+    pending ??= setTimeout(() => {
+      pending = null;
+      broadcast({ type: 'state', state: studio.state() });
+    }, 60);
+  });
+  studio.on('data', () => broadcast({ type: 'data' }));
+  const pushStatus = () => broadcast({ type: 'status', status: status() });
+  artnet.on('status', pushStatus);
+
+  studio.start();
+  const port = await findPort();
+  await app.listen({ port, host: '0.0.0.0' });
+  log.info(`DMX Scene Studio ${version} luistert op poort ${port}`);
+
+  let stopping = false;
+  const connectMqtt = async () => {
+    try {
+      const options = await findMqtt();
+      if (options) {
+        ha = new HaMqtt(studio, options, version, log);
+        ha.onStatus = pushStatus;
+        return;
+      }
+      mqttHint = 'Geen MQTT ingesteld';
+    } catch (err) {
+      if (!mqttHint) log.warn(`Geen MQTT-dienst gevonden (${err.message}). Installeer de Mosquitto-app om scenes in Home Assistant te gebruiken.`);
+      mqttHint = 'Geen MQTT-broker gevonden. Installeer de app "Mosquitto broker" in Home Assistant.';
+      if (!stopping) setTimeout(connectMqtt, 30000).unref();
+    }
+    pushStatus();
+  };
+  await connectMqtt();
+
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    setTimeout(() => process.exit(1), 5000).unref();
+    studio.stop();
+    for (const ws of wss.clients) ws.terminate();
+    await ha?.stop();
+    await app.close();
+    artnet.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+main().catch((err) => {
+  log.error(err.stack);
+  process.exit(1);
+});
