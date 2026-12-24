@@ -1,33 +1,39 @@
 'use strict';
 const { EventEmitter } = require('node:events');
 
-const KEEPALIVE_MS = 1000; // Art-Net-nodes verwachten minstens elke 4 s een pakket
-
 /** Houdt alle DMX-kanalen bij, rekent fades uit en stuurt frames naar `send(universe, data)`. */
 class Engine extends EventEmitter {
-  constructor({ send, fps = 40, now = () => performance.now() }) {
+  constructor({ send, fps = 30, now = () => performance.now() }) {
     super();
     this.send = send;
     this.now = now;
-    this.interval = 1000 / fps;
-    this.universes = new Map(); // universe -> { cur, target, fades: Map(index -> fade), out, sentAt }
+    this.fps = fps;
+    this.universes = new Map(); // universe -> { cur, target, fades: Map(index -> fade), out }
     this.intensity = new Set(); // "universe:adres" van kanalen die de master volgen
     this.snap = new Set(); // kanalen die niet mogen faden (gobo, modus, ...)
     this.master = { cur: 1, target: 1, fade: null };
   }
 
   start() {
-    this.timer = setInterval(() => this.tick(), this.interval);
+    clearInterval(this.timer);
+    this.timer = setInterval(() => this.tick(), 1000 / this.fps);
+  }
+
+  setFps(fps) {
+    if (fps === this.fps) return;
+    this.fps = fps;
+    if (this.timer) this.start();
   }
 
   stop() {
     clearInterval(this.timer);
+    this.timer = null;
   }
 
   #universe(u) {
     let s = this.universes.get(u);
     if (!s) {
-      s = { cur: new Float64Array(512), target: new Uint8Array(512), fades: new Map(), out: new Uint8Array(512), sentAt: -Infinity };
+      s = { cur: new Float64Array(512), target: new Uint8Array(512), fades: new Map(), out: new Uint8Array(512) };
       this.universes.set(u, s);
     }
     return s;
@@ -103,19 +109,12 @@ class Engine extends EventEmitter {
         s.cur[i] = f.from + (s.target[i] - f.from) * p;
         if (p >= 1) s.fades.delete(i);
       }
-      let changed = false;
       for (let i = 0; i < 512; i++) {
         const scale = m.cur !== 1 && this.intensity.has(`${u}:${i + 1}`) ? m.cur : 1;
-        const v = Math.round(s.cur[i] * scale);
-        if (v !== s.out[i]) {
-          s.out[i] = v;
-          changed = true;
-        }
+        s.out[i] = Math.round(s.cur[i] * scale);
       }
-      if (changed || t - s.sentAt >= KEEPALIVE_MS) {
-        this.send(u, s.out);
-        s.sentAt = t;
-      }
+      // Altijd sturen, ook zonder wijziging: spots gaan haperen als het DMX-signaal onregelmatig binnenkomt.
+      this.send(u, s.out);
     }
   }
 }

@@ -234,14 +234,16 @@ function effectEditor(effect, onChange) {
   const spread = h('select', { onchange: onChange },
     h('option', { value: '' }, 'Alle spots dezelfde kleur'), h('option', { value: '1' }, 'Elke spot een kleur verder'));
   spread.value = effect?.spread ? '1' : '';
+  const even = h('input', { type: 'checkbox', checked: effect?.even ?? true, onchange: onChange });
   return {
     el: h('div', { className: 'fixture effect' },
       h('p', { className: 'hint' }, 'De spots lopen de kleuren van links naar rechts af en beginnen dan opnieuw.'),
       h('div', { className: 'row' }, list, add),
-      h('div', { className: 'cols' }, h('label', {}, 'Verdeling', spread), h('label', {}, 'Overgang per kleur (seconden)', fade), h('label', {}, 'Vasthouden (seconden)', hold))),
+      h('div', { className: 'cols' }, h('label', {}, 'Verdeling', spread), h('label', {}, 'Overgang per kleur (seconden)', fade), h('label', {}, 'Vasthouden (seconden)', hold)),
+      h('label', { className: 'switch' }, even, 'Helderheid gelijk houden tijdens de overgang')),
     valid: () => fade.checkValidity() && hold.checkValidity(),
     read: () => ({
-      colors: [...list.querySelectorAll('input')].map((i) => i.value), fade: Number(fade.value), hold: Number(hold.value), spread: spread.value === '1',
+      colors: [...list.querySelectorAll('input[type=color]')].map((i) => i.value), fade: Number(fade.value), hold: Number(hold.value), spread: spread.value === '1', even: even.checked,
     }),
   };
 }
@@ -567,6 +569,7 @@ function renderData() {
   if (!form.contains(document.activeElement)) {
     form.host.value = data.settings.host;
     form.defaultFade.value = data.settings.defaultFade;
+    form.fps.value = data.settings.fps;
     form.restoreOnStart.checked = data.settings.restoreOnStart;
   }
   renderStatus();
@@ -627,7 +630,7 @@ $('#tester-reset').onclick = run(async () => {
 $('#settings-form').onsubmit = run(async (e) => {
   e.preventDefault();
   const f = e.target;
-  await api('PUT', 'settings', { host: f.host.value.trim(), defaultFade: Number(f.defaultFade.value), restoreOnStart: f.restoreOnStart.checked });
+  await api('PUT', 'settings', { host: f.host.value.trim(), defaultFade: Number(f.defaultFade.value), restoreOnStart: f.restoreOnStart.checked, fps: Number(f.fps.value) });
   $('#found').replaceChildren();
   toast('Instellingen opgeslagen');
 });

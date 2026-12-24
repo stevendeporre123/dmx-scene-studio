@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+
+- Kleurovergangen houden de helderheid gelijk (uit te zetten per scene).
+- De app stuurt nu een constant DMX-signaal, zodat spots minder haperen. De snelheid stel je in bij Instellingen.
+
 ## 0.2.1
 
 - Na een update toont de browser meteen de nieuwe versie in plaats van bewaarde oude bestanden.

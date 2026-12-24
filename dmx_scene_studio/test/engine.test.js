@@ -36,10 +36,10 @@ test('master schaalt enkel intensiteitskanalen', () => {
   assert.equal(e.target(0, 1), 200);
 });
 
-test('zonder wijziging enkel een keepalive per seconde', () => {
+test('stuurt elk beeld, ook zonder wijziging', () => {
   const { frames, at } = setup();
-  for (let ms = 0; ms < 3000; ms += 25) at(ms);
-  assert.equal(frames.length, 3);
+  for (let ms = 0; ms < 1000; ms += 25) at(ms);
+  assert.equal(frames.length, 40);
 });
 
 test('ArtDmx-pakket volgt de specificatie', () => {

@@ -32,4 +32,14 @@ test('tunable white', () => {
   assert.equal(F.readLight(cct, v).kelvin, 4600);
 });
 
+test('gelijke helderheid: elke stap heeft evenveel licht', () => {
+  const rgb = (hex) => F.applyColor(p('rgb'), [0, 0, 0], hex, true);
+  assert.deepEqual(rgb('#ff0000'), [255, 0, 0]);
+  assert.deepEqual(rgb('#ffff00'), [128, 128, 0]);
+  assert.deepEqual(rgb('#ffffff'), [85, 85, 85]);
+  assert.deepEqual(rgb('#400000'), [64, 0, 0]);
+  assert.deepEqual(rgb('#000000'), [0, 0, 0]);
+  assert.deepEqual(F.applyColor(p('rgb'), [0, 0, 0], '#ffff00'), [255, 255, 0]);
+});
+
 test('toestel zonder licht is geen lamp', () => assert.equal(F.lightMode(custom('pan', 'tilt')), null));

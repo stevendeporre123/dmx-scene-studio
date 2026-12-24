@@ -18,19 +18,20 @@ class UserError extends Error {
 
 /** Alle logica rond armaturen, scenes en uitvoer. Events: 'data' (config gewijzigd) en 'state' (uitvoer gewijzigd). */
 class Studio extends EventEmitter {
-  constructor({ dataDir, artnet, fps }) {
+  constructor({ dataDir, artnet }) {
     super();
     this.artnet = artnet;
     this.config = new JsonFile(path.join(dataDir, 'studio.json'), {
-      settings: { host: '', defaultFade: 1.5, restoreOnStart: true },
+      settings: { host: '', defaultFade: 1.5, restoreOnStart: true, fps: 30 },
       profiles: F.DEFAULT_PROFILES,
       fixtures: [{ id: newId(), name: 'Spot 1', profileId: 'ibiza-par-mini-rgb3', universe: 0, address: 1 }],
       scenes: [],
     });
+    this.db.settings.fps ??= 30; // configuratie van voor 0.3.0
     this.runtime = new JsonFile(path.join(dataDir, 'runtime.json'), {
       active: null, values: {}, master: { on: true, level: 255 }, last: {}, published: [], removed: [],
     });
-    this.engine = new Engine({ fps, send: (u, data) => this.artnet.send(this.db.settings.host, u, data) });
+    this.engine = new Engine({ fps: this.db.settings.fps, send: (u, data) => this.artnet.send(this.db.settings.host, u, data) });
     this.#configure();
     for (const f of this.db.fixtures) this.#write(f, this.defaults(f));
     const master = this.runtime.data.master;
@@ -127,6 +128,7 @@ class Studio extends EventEmitter {
   // ---- beheer ----
   saveSettings(settings) {
     Object.assign(this.db.settings, settings);
+    this.engine.setFps(this.db.settings.fps);
     this.#dataChanged();
     return this.db.settings;
   }
@@ -219,9 +221,9 @@ class Studio extends EventEmitter {
   }
 
   #effectChannels() {
-    const { items, colors, step } = this.effect;
+    const { items, colors, step, even } = this.effect;
     return items.flatMap(({ fixture, values, slot }) =>
-      this.#channels(fixture, F.applyColor(this.profileOf(fixture), values, colors[(step + slot) % colors.length])));
+      this.#channels(fixture, F.applyColor(this.profileOf(fixture), values, colors[(step + slot) % colors.length], even)));
   }
 
   #nextStep(delay) {
@@ -252,7 +254,7 @@ class Studio extends EventEmitter {
       } else channels.push(...this.#channels(f, values));
     }
     if (items.length) {
-      this.effect = { items, colors: effect.colors, fade: effect.fade, hold: effect.hold, step: 0 };
+      this.effect = { items, colors: effect.colors, fade: effect.fade, hold: effect.hold, even: effect.even ?? true, step: 0 };
       channels.push(...this.#effectChannels());
       this.#nextStep(fadeMs + effect.hold * 1000);
     }

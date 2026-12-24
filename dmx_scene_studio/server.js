@@ -57,11 +57,12 @@ const effect = {
     fade: { type: 'number', minimum: 0.2, maximum: 600 },
     hold: { type: 'number', minimum: 0, maximum: 600 },
     spread: { type: 'boolean' },
-  }),
+    even: { type: 'boolean' },
+  }, ['colors', 'fade', 'hold', 'spread']),
   type: ['object', 'null'],
 };
 const schemas = {
-  settings: obj({ host: { type: 'string', maxLength: 253, pattern: '^[A-Za-z0-9.-]*$' }, defaultFade: fade, restoreOnStart: { type: 'boolean' } }),
+  settings: obj({ host: { type: 'string', maxLength: 253, pattern: '^[A-Za-z0-9.-]*$' }, defaultFade: fade, restoreOnStart: { type: 'boolean' }, fps: { type: 'integer', minimum: 10, maximum: 44 } }),
   profile: obj({
     name,
     channels: {

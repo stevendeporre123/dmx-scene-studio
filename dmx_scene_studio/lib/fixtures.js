@@ -147,8 +147,12 @@ function applyLight(profile, values, cmd, last = {}) {
 }
 
 /** Zet rood, groen en blauw; laat de rest staan. null = dit armatuur kan geen kleur tonen. */
-function applyColor(profile, values, hex) {
-  const rgb = [1, 3, 5].map((n) => parseInt(hex.slice(n, n + 2), 16));
+function applyColor(profile, values, hex, even = false) {
+  let rgb = [1, 3, 5].map((n) => parseInt(hex.slice(n, n + 2), 16));
+  // Geel gebruikt twee leds en rood één: zonder correctie zwelt het licht aan tijdens een overgang.
+  // Met een gelijke som per kleur blijft de totale lichtopbrengst constant, ook halverwege.
+  const sum = rgb[0] + rgb[1] + rgb[2];
+  if (even && sum) rgb = rgb.map((v) => Math.round((v * Math.max(...rgb)) / sum));
   const idx = ['red', 'green', 'blue'].map((t) => indexes(profile, t));
   if (idx.some((list) => !list.length)) return null;
   const next = [...values];

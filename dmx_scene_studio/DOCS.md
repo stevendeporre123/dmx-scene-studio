@@ -18,6 +18,10 @@ De eerste universe is 0. Een tweede spot van 7 kanalen zet je op adres 8, een de
 
 Kies in de scene-editor bij **Soort** voor "Kleurovergang". Stel de kleuren in, hoe lang elke overgang duurt en hoe lang een kleur blijft staan. De reeks blijft lopen tot je een andere scene kiest of een spot los bedient. De app stuurt de overgang zelf, dus alle spots lopen gelijk. Tijdens de overgang toont Home Assistant de beginkleur van elke lamp.
 
+"Helderheid gelijk houden" voorkomt dat het licht feller wordt bij mengkleuren zoals geel en wit. Zet het uit als je de volle lichtsterkte wilt.
+
+Een overgang hapert minder als hij langer duurt. Blijft hij schokken, verlaag dan de DMX-snelheid bij **Instellingen**, of zet de DMX-uitgang van de controller op een vaste snelheid van 30 beelden per seconde.
+
 ## Spots samen bedienen
 
 Met "Spots samen bedienen" aan geldt één kleur en dimmer voor alle aangevinkte spots in de scene. In Home Assistant doet `light.dmx_alle_spots` hetzelfde, buiten een scene om.
