@@ -11,6 +11,7 @@ class Engine extends EventEmitter {
     this.universes = new Map(); // universe -> { cur, target, fades: Map(index -> fade), out }
     this.intensity = new Set(); // "universe:adres" van kanalen die de master volgen
     this.snap = new Set(); // kanalen die niet mogen faden (gobo, modus, ...)
+    this.pairs = []; // [universe, adres, adres van het fijne kanaal] voor 16-bit pan en tilt
     this.master = { cur: 1, target: 1, fade: null };
   }
 
@@ -40,7 +41,8 @@ class Engine extends EventEmitter {
   }
 
   /** Legt vast welke universes en kanalen gebruikt worden. */
-  configure({ universes, intensity, snap }) {
+  configure({ universes, intensity, snap, pairs = [] }) {
+    this.pairs = pairs;
     this.intensity = new Set(intensity);
     this.snap = new Set(snap);
     for (const u of universes) this.#universe(u);
@@ -112,6 +114,13 @@ class Engine extends EventEmitter {
       for (let i = 0; i < 512; i++) {
         const scale = m.cur !== 1 && this.intensity.has(`${u}:${i + 1}`) ? m.cur : 1;
         s.out[i] = Math.round(s.cur[i] * scale);
+      }
+      // Beide helften faden lineair, dus hun som ook: pas daarna opsplitsen, anders hapert de beweging.
+      for (const [pu, coarse, fine] of this.pairs) {
+        if (pu !== u) continue;
+        const v = Math.round(s.cur[coarse - 1] * 256 + s.cur[fine - 1]);
+        s.out[coarse - 1] = v >> 8;
+        s.out[fine - 1] = v & 255;
       }
       // Altijd sturen, ook zonder wijziging: spots gaan haperen als het DMX-signaal onregelmatig binnenkomt.
       this.send(u, s.out);

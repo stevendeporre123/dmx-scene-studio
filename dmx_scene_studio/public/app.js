@@ -1,4 +1,5 @@
 'use strict';
+/* global Aim, planView, initPlan, renderPlan, renderPlanState, placeOf, isHead, aimHeight */
 const $ = (sel, root = document) => root.querySelector(sel);
 
 /** Bouwt een element; tekst gaat altijd via textContent, dus namen kunnen geen HTML injecteren. */
@@ -136,13 +137,15 @@ const confirmDelete = (what, url) =>
   });
 
 // ---- scene-editor ----
+const POSITION = ['pan', 'pan_fine', 'tilt', 'tilt_fine'];
 function startValues(fixture) {
   const p = profileOf(fixture);
   const current = [...data.state.values[fixture.id]];
   if (cssColor(p, current) !== '#000000') return current;
+  const keep = (c) => POSITION.includes(c.type);
   // De spot staat uit: begin met een zichtbare, warme kleur in plaats van zwart.
   const start = { dimmer: 255, red: 255, green: 170, blue: 90, warm: 255 };
-  return p.channels.map((c) => start[c.type] ?? c.default);
+  return p.channels.map((c, i) => (keep(c) ? current[i] : start[c.type] ?? c.default));
 }
 
 const RGB = ['red', 'green', 'blue'];
@@ -186,18 +189,23 @@ function valueEditor(p, values, label, onChange) {
       });
       refresh();
     },
-    /** Bij een kleurovergang bepalen de stappen de kleur, dus verdwijnen de RGB-regelaars. */
-    hideColor(hidden) {
-      if (picker) picker.hidden = hidden;
-      preview.hidden = hidden;
-      if (picker) p.channels.forEach((c, i) => (rows[i].hidden = hidden && [...RGB, 'mode'].includes(c.type)));
+    /** light: lichtkanalen, position: pan en tilt, moving: een kleurovergang bepaalt de kleur, dus verdwijnen de RGB-regelaars. */
+    layout({ light, position, moving }) {
+      if (picker) picker.hidden = moving || !light;
+      preview.hidden = moving;
+      p.channels.forEach((c, i) => {
+        const colored = picker && moving && [...RGB, 'mode'].includes(c.type);
+        rows[i].hidden = POSITION.includes(c.type) ? !position : !light || !!colored;
+      });
+      this.channels.hidden = rows.every((r) => r.hidden);
     },
   };
 }
 
 /** Vertaalt de waarden van het ene profiel naar een ander, zodat beide zoveel mogelijk hetzelfde tonen. */
 function translate(from, values, to, current) {
-  if (from.id === to.id) return [...values];
+  // Pan en tilt blijven eigen aan elke head: dezelfde waarden wijzen vanaf een andere plek naar een ander punt.
+  if (from.id === to.id) return to.channels.map((c, i) => (POSITION.includes(c.type) ? current[i] : values[i]));
   const get = (type) => values[byType(from, type)];
   const colorMax = Math.max(0, ...['red', 'green', 'blue', 'white', 'amber', 'uv', 'warm', 'cool'].map((t) => get(t) ?? 0));
   const level = get('dimmer') ?? (hasRgb(to) ? 255 : colorMax);
@@ -263,10 +271,21 @@ async function editScene(scene, isCopy = false) {
   const cards = data.fixtures.map((f) => {
     const p = profileOf(f);
     const stored = scene?.values[f.id];
-    const values = stored ? p.channels.map((c, i) => stored[i] ?? c.default) : startValues(f);
+    let values = stored ? p.channels.map((c, i) => stored[i] ?? c.default) : startValues(f);
+    const head = placeOf(f) && isHead(f);
+    let aim = head ? scene?.aims?.[f.id] : null;
+    if (aim) values = Aim.aim(p, placeOf(f), values, aim);
+    else if (head && !stored) {
+      const spot = Aim.spot(placeOf(f), Aim.read(p, placeOf(f), values), aimHeight());
+      if (spot.hit) aim = [spot.x, spot.y, aimHeight()];
+    }
     const include = h('input', { type: 'checkbox', checked: !scene || !!stored });
-    const card = { f, p, values, include };
-    card.editor = valueEditor(p, values, f.name, (idx) => push(card, idx));
+    const card = { f, p, values, include, aim };
+    card.editor = valueEditor(p, values, f.name, (idx) => {
+      if (idx.some((i) => POSITION.includes(p.channels[i].type))) card.aim = null; // met de hand gedraaid
+      push(card, idx);
+      map?.draw();
+    });
     card.el = h('div', { className: 'fixture' },
       h('div', { className: 'fixture-head' }, card.editor.preview, h('label', { className: 'switch' }, include, f.name), card.editor.picker),
       card.editor.channels);
@@ -282,6 +301,35 @@ async function editScene(scene, isCopy = false) {
     });
     return card;
   });
+  // ---- richten en ledstrips ----
+  let map = null;
+  const mapHost = h('div', {});
+  const selected = new Set(cards.filter((c) => c.include.checked && placeOf(c.f) && isHead(c.f)).map((c) => c.f.id));
+  const cardOf = (f) => cards.find((c) => c.f.id === f.id);
+  const placed = data.fixtures.some(placeOf) || data.plan.strips.length;
+  const heads = cards.some((c) => placeOf(c.f) && isHead(c.f));
+  const strips = { ...scene?.strips };
+  const touched = new Set();
+  const stripBefore = Object.fromEntries(data.wled.map((d) => [d.id, d.active]));
+  const sendStrips = (map) => (Object.keys(map).length ? api('POST', 'strips', map) : null);
+  const resetStrips = (ids) => sendStrips(Object.fromEntries([...ids].filter((id) => stripBefore[id] && stripBefore[id] !== 'None').map((id) => [id, stripBefore[id]])));
+  const stripIds = [...new Set([...data.wled.map((d) => d.id), ...Object.keys(strips)])];
+  const stripRows = stripIds.map((id) => {
+    const d = data.wled.find((x) => x.id === id);
+    const names = data.plan.strips.filter((x) => x.device === id).map((x) => x.name);
+    const options = [...new Set([...(d?.presets ?? []), ...(strips[id] ? [strips[id]] : [])])];
+    const select = h('select', {}, h('option', { value: '' }, 'Niet wijzigen'), options.map((o) => h('option', { value: o }, o)));
+    select.value = strips[id] ?? '';
+    select.addEventListener('change', run(async () => {
+      if (select.value) strips[id] = select.value;
+      else delete strips[id];
+      map?.draw();
+      if (!live.checked) return;
+      touched.add(id);
+      await (select.value ? sendStrips({ [id]: select.value }) : resetStrips([id]));
+    }));
+    return h('label', {}, `${names.join(', ') || d?.name || id}${d ? (d.online ? '' : ' (offline)') : ' (niet gevonden)'}`, select);
+  });
   const isLinked = () => several && linked.checked;
   const included = () => cards.filter((c) => c.include.checked);
   const collect = () => Object.fromEntries(included().map((c) => [c.f.id, c.values]));
@@ -293,6 +341,7 @@ async function editScene(scene, isCopy = false) {
   group.editor = valueEditor(group.p, group.values, 'alle spots', () => {
     follow();
     pushAll();
+    map?.draw();
   });
   group.el = h('div', { className: 'fixture' },
     h('div', { className: 'fixture-head' }, group.editor.preview, h('strong', {}, 'Alle aangevinkte spots'), group.editor.picker), group.editor.channels);
@@ -319,18 +368,16 @@ async function editScene(scene, isCopy = false) {
   const undo = async () => {
     clearTimeout(previewTimer);
     await api('POST', 'snapshot', before);
+    await resetStrips(touched);
+    touched.clear();
   };
   const layout = () => {
     const moving = !!kind.value;
     effect.el.hidden = !moving;
     group.el.hidden = !isLinked();
-    group.editor.hideColor(moving);
-    for (const c of cards) {
-      c.editor.hideColor(moving);
-      const own = c.include.checked && !isLinked();
-      c.editor.channels.hidden = !own;
-      if (c.editor.picker && !own) c.editor.picker.hidden = true;
-    }
+    group.editor.layout({ light: true, position: false, moving });
+    for (const c of cards) c.editor.layout({ light: c.include.checked && !isLinked(), position: c.include.checked, moving });
+    map?.draw();
   };
   kind.addEventListener('change', () => {
     layout();
@@ -345,30 +392,52 @@ async function editScene(scene, isCopy = false) {
     layout();
   });
   live.addEventListener('change', run(async () => {
-    if (live.checked) pushAll();
-    else await undo();
+    if (live.checked) {
+      pushAll();
+      Object.keys(strips).forEach((id) => touched.add(id));
+      await sendStrips(strips);
+    } else await undo();
   }));
 
   const body = [
     h('div', { className: 'cols' }, h('label', {}, 'Naam', name), h('label', {}, 'Pictogram in Home Assistant', icon), h('label', {}, 'Fade-in (seconden)', fade)),
     h('div', { className: 'row' }, h('label', {}, 'Soort', kind), several ? h('label', { className: 'switch link' }, linked, 'Spots samen bedienen') : null),
+    placed ? h('div', {},
+      heads ? h('p', { className: 'hint' }, 'Kies één of meer moving heads (Shift voor meerdere) en klik of sleep op de vloer om ze te richten.') : null, mapHost) : null,
     effect.el,
     group.el,
     h('p', { className: 'hint' }, 'Uitgevinkte armaturen blijven zoals ze zijn wanneer je de scene oproept.'),
     ...cards.map((c) => c.el),
-  ];
+    ...(stripRows.length ? [h('div', { className: 'fixture' }, h('strong', {}, 'Ledstrips'), h('div', { className: 'pair strips' }, stripRows),
+      h('p', { className: 'hint' }, 'De presets maak je in WLED Studio.'))] : []),
+  ].filter(Boolean);
   if (isLinked()) follow();
+  if (placed) {
+    map = planView(mapHost, {
+      mode: () => 'aim', selected, aimZ: () => aimHeight(), shown: (f) => cardOf(f).include.checked,
+      valuesOf: (f) => cardOf(f).values, stripLabel: (strip) => strips[strip.device] ?? '',
+      onAim(list, point) {
+        for (const f of list) {
+          const card = cardOf(f);
+          card.aim = [...point, aimHeight()];
+          card.editor.set(Aim.aim(card.p, placeOf(f), card.values, card.aim));
+          push(card, card.values.map((_, i) => i));
+        }
+      },
+    });
+  }
   layout();
   openForm('#d-scene', isNew ? 'Nieuwe scene' : `Scene "${scene.name}"`, body, {
     extra: h('label', { className: 'switch' }, live, 'Live op de spots'),
     onCancel: run(undo),
     onSave: async () => {
       const values = collect();
-      if (!Object.keys(values).length) throw new Error('Kies minstens één armatuur');
+      if (!Object.keys(values).length && !Object.keys(strips).length) throw new Error('Kies minstens één armatuur of ledstrip');
       if (kind.value && !included().some((c) => hasRgb(c.p))) throw new Error('Een kleurovergang heeft minstens één RGB-spot nodig');
       clearTimeout(previewTimer);
       const payload = {
         name: name.value.trim(), icon: icon.value, fade: Number(fade.value), values, linked: isLinked(), effect: kind.value ? effect.read() : null,
+        aims: Object.fromEntries(included().filter((c) => c.aim).map((c) => [c.f.id, c.aim])), strips,
       };
       const query = live.checked ? '?activate=1' : '';
       await (isNew ? api('POST', `scenes${query}`, payload) : api('PUT', `scenes/${scene.id}${query}`, payload));
@@ -425,10 +494,26 @@ function textToRanges(text, channel) {
   return list;
 }
 
+// Vertrekpunt, geen bestaand model: elke fabrikant gebruikt een andere volgorde.
+const HEAD_TEMPLATE = [['Pan', 'pan', 128], ['Pan fijn', 'pan_fine'], ['Tilt', 'tilt', 128], ['Tilt fijn', 'tilt_fine'], ['Bewegingssnelheid', 'speed'],
+  ['Dimmer', 'dimmer'], ['Strobe', 'strobe'], ['Rood', 'red'], ['Groen', 'green'], ['Blauw', 'blue'], ['Wit', 'white']];
+
 function editProfile(p, isCopy = false) {
   const name = h('input', { required: true, maxLength: 60, value: p ? (isCopy ? `${p.name} kopie` : p.name) : '' });
   const list = h('div', { className: 'body', style: 'padding:0' });
-  const renumber = () => [...list.children].forEach((r, i) => ($('.nr', r).textContent = i + 1));
+  const panRange = h('input', { type: 'number', min: 90, max: 1080, step: 1, required: true, value: p?.panRange ?? Aim.PAN_RANGE });
+  const tiltRange = h('input', { type: 'number', min: 90, max: 720, step: 1, required: true, value: p?.tiltRange ?? Aim.TILT_RANGE });
+  const moves = () => ['pan', 'tilt'].every((t) => [...list.querySelectorAll('select')].some((x) => x.value === t));
+  const rangeRow = h('div', { className: 'pair' }, h('label', {}, 'Draaibereik pan (°)', panRange), h('label', {}, 'Draaibereik tilt (°)', tiltRange));
+  list.addEventListener('change', () => (rangeRow.hidden = !moves()));
+  const renumber = () => {
+    [...list.children].forEach((r, i) => ($('.nr', r).textContent = i + 1));
+    rangeRow.hidden = !moves();
+  };
+  const useTemplate = () => {
+    list.replaceChildren();
+    HEAD_TEMPLATE.forEach(([cname, type, def = 0]) => addRow({ name: cname, type, default: def }));
+  };
   const addRow = (c = { name: '', type: 'other', default: 0 }) => {
     const cname = h('input', { required: true, maxLength: 60, value: c.name, 'aria-label': 'Kanaalnaam' });
     const type = h('select', {
@@ -450,14 +535,16 @@ function editProfile(p, isCopy = false) {
   (p?.channels ?? [undefined]).forEach((c) => addRow(c));
   openForm('#d-profile', p && !isCopy ? `Profiel "${p.name}"` : 'Nieuw profiel', [
     h('label', {}, 'Naam', name),
+    p ? null : h('div', { className: 'row' }, h('button', { type: 'button', onclick: useTemplate }, 'Begin met een moving head'), h('span', { className: 'hint', style: 'margin:0' }, 'Pas daarna de volgorde aan met de handleiding.')),
     h('div', { className: 'prow phead' }, ...['Nr', 'Kanaalnaam', 'Soort', 'Ruststand', 'Functies (optioneel)', ''].map((t) => h('span', {}, t))),
     list,
     h('div', {}, h('button', { type: 'button', onclick: () => addRow() }, 'Kanaal toevoegen')),
-  ], {
+    rangeRow,
+  ].filter(Boolean), {
     onSave: () => {
       const channels = [...list.children].map((r) => r.read());
       if (!channels.length) throw new Error('Voeg minstens één kanaal toe');
-      const payload = { name: name.value.trim(), channels };
+      const payload = { name: name.value.trim(), channels, ...(moves() ? { panRange: Number(panRange.value), tiltRange: Number(tiltRange.value) } : {}) };
       return p && !isCopy ? api('PUT', `profiles/${p.id}`, payload) : api('POST', 'profiles', payload);
     },
   });
@@ -542,6 +629,7 @@ function renderState() {
     const el = this.node() && $('.swatch', this.node());
     if (el && values[f.id]) el.style.background = cssColor(profileOf(f), values[f.id]);
   });
+  renderPlanState();
   $('#master-on').checked = master.on;
   if (document.activeElement !== $('#master-level') || !draggingMaster) $('#master-level').value = master.level;
   $('#master-out').textContent = `${Math.round((master.level / 255) * 100)}%`;
@@ -572,6 +660,7 @@ function renderData() {
     form.fps.value = data.settings.fps;
     form.restoreOnStart.checked = data.settings.restoreOnStart;
   }
+  renderPlan();
   renderStatus();
   renderState();
 }
@@ -591,6 +680,10 @@ function connect() {
   ws.onmessage = run(async (e) => {
     const msg = JSON.parse(e.data);
     if (msg.type === 'data') return load();
+    if (msg.type === 'wled') {
+      data.wled = msg.wled;
+      return renderPlan();
+    }
     Object.assign(data, msg.type === 'state' ? { state: msg.state } : { status: msg.status });
     if (msg.type === 'state') renderState();
     else renderStatus();
@@ -651,5 +744,6 @@ $('#discover').onclick = run(async (e) => {
 });
 
 initTables();
+initPlan();
 showTab('scenes');
 connect();

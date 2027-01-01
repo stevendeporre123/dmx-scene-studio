@@ -15,13 +15,16 @@ const CHANNEL_TYPES = {
   mode: 'Modus / programma',
   speed: 'Snelheid',
   pan: 'Pan',
+  pan_fine: 'Pan fijn (16 bit)',
   tilt: 'Tilt',
+  tilt_fine: 'Tilt fijn (16 bit)',
   color_wheel: 'Kleurenwiel',
   gobo: 'Gobo',
   other: 'Overig',
 };
 const COLOR_TYPES = ['red', 'green', 'blue', 'white', 'amber', 'uv', 'warm', 'cool'];
 const SNAP_TYPES = ['strobe', 'mode', 'speed', 'color_wheel', 'gobo'];
+const POSITION_TYPES = ['pan', 'pan_fine', 'tilt', 'tilt_fine'];
 const MIN_K = 2700;
 const MAX_K = 6500;
 
@@ -165,6 +168,6 @@ function applyColor(profile, values, hex, even = false) {
 }
 
 module.exports = {
-  CHANNEL_TYPES, SNAP_TYPES, DEFAULT_PROFILES, MIN_K, MAX_K,
+  CHANNEL_TYPES, SNAP_TYPES, POSITION_TYPES, DEFAULT_PROFILES, MIN_K, MAX_K,
   intensityIndexes, lightMode, readLight, applyLight, applyColor,
 };

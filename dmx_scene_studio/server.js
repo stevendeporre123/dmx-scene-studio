@@ -5,6 +5,7 @@ const fastify = require('fastify');
 const { WebSocketServer } = require('ws');
 const { ArtNet } = require('./lib/artnet');
 const { Studio } = require('./lib/studio');
+const { UserError } = require('./lib/error');
 const { HaMqtt } = require('./lib/mqtt');
 const { CHANNEL_TYPES } = require('./lib/fixtures');
 const { version } = require('./package.json');
@@ -61,10 +62,25 @@ const effect = {
   }, ['colors', 'fade', 'hold', 'spread']),
   type: ['object', 'null'],
 };
+const metre = { type: 'number', minimum: -100, maximum: 100 };
+const size = { type: 'number', minimum: 0.5, maximum: 100 };
+const point = { type: 'array', minItems: 2, maxItems: 2, items: metre };
+const mac = { type: 'string', maxLength: 40, pattern: '^[A-Za-z0-9_-]+$' };
+const presets = { type: 'object', propertyNames: mac, maxProperties: 64, additionalProperties: { type: 'string', minLength: 1, maxLength: 100 } };
 const schemas = {
+  plan: obj({ width: size, depth: size, height: size }),
+  place: {
+    ...obj({
+      x: metre, y: metre, z: metre, rotation: { type: 'number', minimum: -360, maximum: 360 }, hang: { enum: ['ceiling', 'floor'] },
+      invertPan: { type: 'boolean' }, invertTilt: { type: 'boolean' }, target: point,
+    }, ['x', 'y', 'z', 'rotation', 'hang', 'invertPan', 'invertTilt']),
+    type: ['object', 'null'],
+  },
+  strip: obj({ name, device: { ...mac, type: ['string', 'null'] }, z: metre, points: { type: 'array', minItems: 2, maxItems: 50, items: point } }),
+  strips: presets,
   settings: obj({ host: { type: 'string', maxLength: 253, pattern: '^[A-Za-z0-9.-]*$' }, defaultFade: fade, restoreOnStart: { type: 'boolean' }, fps: { type: 'integer', minimum: 10, maximum: 44 } }),
   profile: obj({
-    name,
+    name, panRange: { type: 'integer', minimum: 90, maximum: 1080 }, tiltRange: { type: 'integer', minimum: 90, maximum: 720 },
     channels: {
       type: 'array', minItems: 1, maxItems: 64,
       items: obj({
@@ -72,11 +88,12 @@ const schemas = {
         ranges: { type: 'array', maxItems: 64, items: obj({ from: byte, label: name }) },
       }, ['name', 'type', 'default']),
     },
-  }),
+  }, ['name', 'channels']),
   fixture: obj({ name, profileId: { type: 'string' }, universe, address: { type: 'integer', minimum: 1, maximum: 512 } }),
   scene: obj({
     name, icon: { type: 'string', maxLength: 60, pattern: '^(mdi:[a-z0-9-]+)?$' }, fade,
-    values: sceneValues, effect, linked: { type: 'boolean' },
+    values: sceneValues, effect, linked: { type: 'boolean' }, strips: presets,
+    aims: { type: 'object', additionalProperties: { type: 'array', minItems: 3, maxItems: 3, items: metre } },
   }, ['name', 'icon', 'fade', 'values']),
   preview: obj({ values: sceneValues, effect }),
   snapshot: obj({
@@ -104,6 +121,8 @@ async function main() {
     artnet: { host: studio.db.settings.host, error: artnet.lastError },
     mqtt: { connected: ha?.connected ?? false, error: ha ? ha.error : mqttHint },
   });
+
+  const wled = () => [...studio.wled.values()].sort((a, b) => a.name.localeCompare(b.name));
 
   const app = fastify({ ajv: { customOptions: { coerceTypes: false } } });
   // Met host_network staat de poort open op het LAN; alleen Home Assistant (ingress) mag binnen.
@@ -135,9 +154,31 @@ async function main() {
       reply.type(url.endsWith('.css') ? 'text/css' : 'text/javascript').header('cache-control', 'max-age=86400').send(body));
   }
 
-  app.get('/api/data', () => ({ ...studio.db, channelTypes: CHANNEL_TYPES, state: studio.state(), status: status() }));
+  app.get('/api/data', () => ({ ...studio.db, channelTypes: CHANNEL_TYPES, state: studio.state(), status: status(), wled: wled() }));
   app.put('/api/settings', { schema: { body: schemas.settings } }, (req) => studio.saveSettings(req.body));
   app.post('/api/discover', () => artnet.discover());
+
+  const act = (fn) => (req) => {
+    fn(req);
+    return { ok: true };
+  };
+  app.put('/api/plan', { schema: { body: schemas.plan } }, (req) => studio.savePlan(req.body));
+  app.put('/api/plan/places/:id', { schema: { body: schemas.place } }, act((req) => studio.setPlace(req.params.id, req.body)));
+  app.post('/api/strips', { schema: { body: schemas.strips } }, act((req) => studio.showStrips(req.body)));
+  const IMAGES = ['image/png', 'image/jpeg', 'image/webp'];
+  app.addContentTypeParser(IMAGES, { parseAs: 'buffer', bodyLimit: 12 * 1024 * 1024 }, (req, body, done) => done(null, body));
+  app.put('/api/plan/image', { bodyLimit: 12 * 1024 * 1024 }, (req) => {
+    const type = req.headers['content-type']?.split(';')[0];
+    if (!IMAGES.includes(type) || !Buffer.isBuffer(req.body) || !req.body.length) throw new UserError('Kies een PNG-, JPG- of WebP-afbeelding', 400);
+    studio.saveImage(type, req.body);
+    return { ok: true };
+  });
+  app.delete('/api/plan/image', act(() => studio.deleteImage()));
+  app.get('/api/plan/image', (req, reply) => {
+    const { image } = studio.db.plan;
+    if (!image || !fs.existsSync(studio.imageFile)) throw new UserError('Geen afbeelding', 404);
+    return reply.type(image.type).header('cache-control', 'max-age=86400').header('x-content-type-options', 'nosniff').send(fs.readFileSync(studio.imageFile));
+  });
 
   const crud = (url, schema, save, remove) => {
     app.post(`/api/${url}`, { schema: { body: schema } }, (req) => save(req.body, undefined, req.query));
@@ -148,13 +189,10 @@ async function main() {
     });
   };
   crud('profiles', schemas.profile, (b, id) => studio.saveProfile(b, id), (id) => studio.deleteProfile(id));
+  crud('plan/strips', schemas.strip, (b, id) => studio.saveStrip(b, id), (id) => studio.deleteStrip(id));
   crud('fixtures', schemas.fixture, (b, id) => studio.saveFixture(b, id), (id) => studio.deleteFixture(id));
   crud('scenes', schemas.scene, (b, id, q) => studio.saveScene(b, id, q.activate === '1'), (id) => studio.deleteScene(id));
 
-  const act = (fn) => (req) => {
-    fn(req);
-    return { ok: true };
-  };
   app.post('/api/scenes/:id/activate', { schema: { body: schemas.fade } }, act((req) => studio.activateScene(req.params.id, req.body.fade)));
   app.post('/api/off', { schema: { body: schemas.fade } }, act((req) => studio.allOff(req.body.fade)));
   app.post('/api/master', { schema: { body: schemas.master } }, act((req) => studio.setMaster(req.body)));
@@ -206,6 +244,7 @@ async function main() {
       if (options) {
         ha = new HaMqtt(studio, options, version, log);
         ha.onStatus = pushStatus;
+        ha.onWled = () => broadcast({ type: 'wled', wled: wled() });
         return;
       }
       mqttHint = 'Geen MQTT ingesteld';

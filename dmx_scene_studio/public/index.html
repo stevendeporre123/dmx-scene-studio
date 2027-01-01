@@ -22,6 +22,7 @@
   </header>
   <nav id="tabs" role="tablist">
     <button role="tab" data-tab="scenes">Scenes</button>
+    <button role="tab" data-tab="plan">Plattegrond</button>
     <button role="tab" data-tab="fixtures">Armaturen</button>
     <button role="tab" data-tab="profiles">Profielen</button>
     <button role="tab" data-tab="tester">Kanaaltester</button>
@@ -32,6 +33,23 @@
     <section data-panel="scenes">
       <div class="bar"><h2>Scenes</h2><button class="primary" id="new-scene">Nieuwe scene</button></div>
       <table id="t-scenes" class="display"></table>
+    </section>
+    <section data-panel="plan">
+      <div class="bar">
+        <h2>Plattegrond</h2>
+        <div class="seg" role="group" aria-label="Werkwijze"><button data-plan-mode="place">Plaatsen</button><button data-plan-mode="aim">Richten</button></div>
+      </div>
+      <div class="bar tools">
+        <div id="plan-place" class="row"><button id="plan-room">Ruimte en achtergrond</button><button id="new-strip">Ledstrip toevoegen</button></div>
+        <div id="plan-aim" class="row"><button id="plan-all">Alle heads kiezen</button><label class="inline">Richthoogte (m) <input type="number" id="aim-height" min="0" max="100" step="0.1" value="0"></label></div>
+        <button class="primary" id="plan-scene">Nieuwe scene vanaf deze stand</button>
+      </div>
+      <p class="hint" id="plan-hint"></p>
+      <div id="plan-loose" class="row"></div>
+      <div id="plan"></div>
+      <div id="plan-angles" class="angles"></div>
+      <h3>Ledstrips</h3>
+      <table id="t-strips" class="display"></table>
     </section>
     <section data-panel="fixtures">
       <div class="bar"><h2>Armaturen</h2><button class="primary" id="new-fixture">Nieuw armatuur</button></div>
@@ -73,11 +91,14 @@
   <dialog id="d-scene" class="wide"><form method="dialog"></form></dialog>
   <dialog id="d-fixture"><form method="dialog"></form></dialog>
   <dialog id="d-profile" class="wide"><form method="dialog"></form></dialog>
+  <dialog id="d-plan"><form method="dialog"></form></dialog>
   <dialog id="d-confirm"><form method="dialog"></form></dialog>
   <div id="toast" role="status" hidden></div>
 
   <script src="vendor/dataTables.js?v=__VERSION__"></script>
   <script src="vendor/dataTables.dt.js?v=__VERSION__"></script>
+  <script src="aim.js?v=__VERSION__"></script>
+  <script src="plan.js?v=__VERSION__"></script>
   <script src="app.js?v=__VERSION__"></script>
 </body>
 </html>
