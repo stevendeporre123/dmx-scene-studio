@@ -1,35 +1,37 @@
 'use strict';
 const { EventEmitter } = require('node:events');
 const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const { JsonFile } = require('./store');
 const { Engine } = require('./engine');
+const { UserError } = require('./error');
 const F = require('./fixtures');
+const Aim = require('../public/aim');
+const { composeScene } = require('./compose');
 
 const OFF_NAME = 'Uit';
 const newId = () => randomBytes(4).toString('hex');
 
-class UserError extends Error {
-  constructor(message, statusCode = 409) {
-    super(message);
-    this.statusCode = statusCode;
-  }
-}
 
-/** Alle logica rond armaturen, scenes en uitvoer. Events: 'data' (config gewijzigd) en 'state' (uitvoer gewijzigd). */
+/** Alle logica rond armaturen, scenes en uitvoer. Events: 'data' (config gewijzigd), 'state' (uitvoer gewijzigd)
+ * en 'strips' (WLED-presets die nu getoond moeten worden). */
 class Studio extends EventEmitter {
   constructor({ dataDir, artnet }) {
     super();
     this.artnet = artnet;
+    this.dataDir = dataDir;
+    this.wled = new Map(); // WLED-toestellen uit WLED Studio: id -> { id, name, presets, active, online }
     this.config = new JsonFile(path.join(dataDir, 'studio.json'), {
       settings: { host: '', defaultFade: 1.5, restoreOnStart: true, fps: 30 },
       profiles: F.DEFAULT_PROFILES,
       fixtures: [{ id: newId(), name: 'Spot 1', profileId: 'ibiza-par-mini-rgb3', universe: 0, address: 1 }],
       scenes: [],
+      plan: { width: 10, depth: 6, height: 3, image: null, places: {}, strips: [] },
     });
     this.db.settings.fps ??= 30; // configuratie van voor 0.3.0
     this.runtime = new JsonFile(path.join(dataDir, 'runtime.json'), {
-      active: null, values: {}, master: { on: true, level: 255 }, last: {}, published: [], removed: [],
+      active: null, values: {}, master: { on: true, level: 255 }, last: {}, strips: [], published: [], removed: [],
     });
     this.engine = new Engine({ fps: this.db.settings.fps, send: (u, data) => this.artnet.send(this.db.settings.host, u, data) });
     this.#configure();
@@ -71,10 +73,15 @@ class Studio extends EventEmitter {
   #configure() {
     const intensity = [];
     const snap = [];
+    const pairs = [];
     for (const f of this.db.fixtures) {
       const p = this.profileOf(f);
       for (const i of F.intensityIndexes(p)) intensity.push(`${f.universe}:${f.address + i}`);
       p.channels.forEach((c, i) => {
+        if (['pan', 'tilt'].includes(c.type)) {
+          const fine = p.channels.findIndex((x) => x.type === `${c.type}_fine`);
+          if (fine >= 0) pairs.push([f.universe, f.address + i, f.address + fine]);
+        }
         if (F.SNAP_TYPES.includes(c.type)) snap.push(`${f.universe}:${f.address + i}`);
       });
     }
@@ -82,7 +89,7 @@ class Studio extends EventEmitter {
     for (const u of this.engine.universes.keys()) {
       if (!universes.includes(u)) this.artnet.send(this.db.settings.host, u, new Uint8Array(512));
     }
-    this.engine.configure({ universes, intensity, snap });
+    this.engine.configure({ universes, intensity, snap, pairs });
   }
 
   #stateChanged() {
@@ -177,7 +184,11 @@ class Studio extends EventEmitter {
     const f = this.#find('fixtures', id);
     this.#write(f, this.values(f).map(() => 0));
     this.db.fixtures = this.db.fixtures.filter((x) => x.id !== id);
-    for (const s of this.db.scenes) delete s.values[id];
+    for (const s of this.db.scenes) {
+      delete s.values[id];
+      delete s.aims?.[id];
+    }
+    delete this.db.plan.places[id];
     delete this.runtime.data.last[id];
     this.#dataChanged();
     this.#refreshEffect();
@@ -189,7 +200,10 @@ class Studio extends EventEmitter {
     if (!item.name) throw new UserError('Geef de scene een naam', 400);
     if (item.name.toLowerCase() === OFF_NAME.toLowerCase()) throw new UserError(`"${OFF_NAME}" is gereserveerd om alles te doven`);
     this.#uniqueName('scenes', item, 'scene');
-    item.values = Object.fromEntries(Object.entries(item.values).filter(([fid]) => this.db.fixtures.some((f) => f.id === fid)));
+    const known = (map = {}) => Object.fromEntries(Object.entries(map).filter(([fid]) => this.db.fixtures.some((f) => f.id === fid)));
+    item.values = known(item.values);
+    item.aims = known(item.aims);
+    item.strips ??= {};
     if (id) this.db.scenes = this.db.scenes.map((s) => (s.id === id ? item : s));
     else this.db.scenes.push(item);
     this.#dataChanged();
@@ -217,7 +231,7 @@ class Studio extends EventEmitter {
   #refreshEffect() {
     if (!this.effect) return;
     this.#stopEffect();
-    if (this.db.scenes.some((s) => s.id === this.active)) this.activateScene(this.active, 0.3);
+    if (this.db.scenes.some((s) => s.id === this.active)) this.#applyScene(this.active, 0.3);
   }
 
   #effectChannels() {
@@ -241,14 +255,16 @@ class Studio extends EventEmitter {
   }
 
   /** Toont waarden per armatuur, met eventueel een doorlopende kleurovergang erbovenop. */
-  #show(sceneValues, effect, fadeMs) {
+  #show(sceneValues, effect, fadeMs, aims = {}) {
     this.#stopEffect();
     const channels = [];
     const items = [];
     for (const f of this.db.fixtures) {
       const stored = sceneValues[f.id];
       if (!stored) continue; // dit armatuur hoort niet bij de scene en blijft zoals het is
-      const values = this.defaults(f).map((d, i) => stored[i] ?? d);
+      let values = this.defaults(f).map((d, i) => stored[i] ?? d);
+      // Het punt opnieuw uitrekenen: zo blijft de scene kloppen als de head verhangen of gekalibreerd is.
+      if (aims[f.id]) values = this.aimed(f, values, aims[f.id]) ?? values;
       if (effect && F.applyColor(this.profileOf(f), values, effect.colors[0])) {
         items.push({ fixture: f, values, slot: effect.spread ? items.length : 0 });
       } else channels.push(...this.#channels(f, values));
@@ -267,23 +283,108 @@ class Studio extends EventEmitter {
     this.#show(values, effect, 200);
   }
 
+  // ---- plattegrond ----
+  savePlan(room) {
+    Object.assign(this.db.plan, room);
+    this.#dataChanged();
+    return this.db.plan;
+  }
+
+  /** place = null haalt het armatuur van het plan. */
+  setPlace(id, place) {
+    this.#find('fixtures', id);
+    if (place) this.db.plan.places[id] = place;
+    else delete this.db.plan.places[id];
+    this.#dataChanged();
+  }
+
+  saveStrip(input, id) {
+    const { strips } = this.db.plan;
+    const item = { ...input, name: input.name.trim(), id: id ?? newId() };
+    const at = strips.findIndex((s) => s.id === id);
+    if (id && at < 0) throw new UserError('Niet gevonden', 404);
+    if (strips.some((s) => s.id !== item.id && s.name.toLowerCase() === item.name.toLowerCase())) {
+      throw new UserError(`Er bestaat al een ledstrip met de naam "${item.name}"`);
+    }
+    if (id) strips[at] = item;
+    else strips.push(item);
+    this.#dataChanged();
+    return item;
+  }
+
+  deleteStrip(id) {
+    if (!this.db.plan.strips.some((s) => s.id === id)) throw new UserError('Niet gevonden', 404);
+    this.db.plan.strips = this.db.plan.strips.filter((s) => s.id !== id);
+    this.#dataChanged();
+  }
+
+  get imageFile() { return path.join(this.dataDir, 'plattegrond'); }
+
+  saveImage(type, body) {
+    fs.writeFileSync(this.imageFile, body);
+    this.db.plan.image = { type, rev: newId() };
+    this.#dataChanged();
+  }
+
+  deleteImage() {
+    fs.rmSync(this.imageFile, { force: true });
+    this.db.plan.image = null;
+    this.#dataChanged();
+  }
+
+  /** Kanaalwaarden die op een punt richten; null = geen moving head, of niet op het plan gezet. */
+  aimed(fixture, values, target, short = true) {
+    const place = this.db.plan.places[fixture.id];
+    const profile = this.profileOf(fixture);
+    return place && Aim.canAim(profile) ? Aim.aim(profile, place, values, target, short) : null;
+  }
+
+  /** { toestel: presetnaam } tonen via WLED Studio. */
+  showStrips(strips) {
+    if (!Object.keys(strips).length) return;
+    const lit = new Set(this.runtime.data.strips);
+    for (const [id, preset] of Object.entries(strips)) preset === OFF_NAME ? lit.delete(id) : lit.add(id);
+    this.runtime.data.strips = [...lit];
+    this.runtime.saveSoon();
+    this.emit('strips', strips);
+  }
+
+  /** Bewaart een scene die in gewone taal beschreven is: namen, kleuren en punten in plaats van kanaalwaarden. */
+  saveNamedScene(spec) {
+    const scene = composeScene(this, spec);
+    const old = this.db.scenes.find((s) => s.name.toLowerCase() === scene.name.toLowerCase());
+    return this.saveScene({ ...scene, icon: scene.icon ?? old?.icon ?? 'mdi:spotlight-beam' }, old?.id, spec.show === true);
+  }
+
   // ---- uitvoer ----
   #setActive(id) {
     this.runtime.data.active = id;
   }
 
   activateScene(id, fade) {
+    this.#applyScene(id, fade);
+    this.showStrips(this.#find('scenes', id).strips ?? {});
+  }
+
+  /** Enkel de DMX-kant; ledstrips lopen zelf door, ook na een herstart van deze app. */
+  #applyScene(id, fade) {
     const scene = this.#find('scenes', id);
     this.#setActive(id);
     const ms = (fade ?? scene.fade ?? this.db.settings.defaultFade) * 1000;
     if (!this.master.on) this.setMaster({ on: true }, fade);
-    this.#show(scene.values, scene.effect, ms);
+    this.#show(scene.values, scene.effect, ms, scene.aims);
   }
 
   allOff(fade = this.db.settings.defaultFade) {
     this.#stopEffect();
     this.#setActive('off');
-    this.engine.set(this.db.fixtures.flatMap((f) => this.#channels(f, this.defaults(f))), fade * 1000);
+    this.engine.set(this.db.fixtures.flatMap((f) => {
+      // Een moving head blijft gericht staan in plaats van zichtbaar weg te draaien tijdens het doven.
+      const now = this.values(f);
+      const keep = (i) => F.POSITION_TYPES.includes(this.profileOf(f).channels[i].type);
+      return this.#channels(f, this.defaults(f).map((d, i) => (keep(i) ? now[i] : d)));
+    }), fade * 1000);
+    this.showStrips(Object.fromEntries(this.runtime.data.strips.map((d) => [d, OFF_NAME])));
   }
 
   setLight(id, cmd, fade = 0) {
@@ -352,7 +453,7 @@ class Studio extends EventEmitter {
     const scene = this.db.scenes.find((s) => s.id === active);
     this.#setActive(scene || active === 'off' ? active : null);
     this.engine.restore(values, 300);
-    if (scene?.effect) this.activateScene(scene.id, 0.3);
+    if (scene?.effect) this.#applyScene(scene.id, 0.3);
   }
 
   lightState(fixture) {
@@ -370,7 +471,7 @@ class Studio extends EventEmitter {
 
   start() {
     this.engine.start();
-    if (this.db.scenes.find((s) => s.id === this.active)?.effect) this.activateScene(this.active, 0.3);
+    if (this.db.scenes.find((s) => s.id === this.active)?.effect) this.#applyScene(this.active, 0.3);
   }
 
   stop() {

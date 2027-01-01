@@ -106,3 +106,50 @@ dialog h2 { padding: 16px 20px; border-bottom: 1px solid var(--line); }
   .phead { display: none; }
   .acts { flex-wrap: wrap; min-width: 180px; }
 }
+
+/* plattegrond */
+h3 { font-size: 15px; margin: 24px 0 8px; }
+.bar.tools { flex-wrap: wrap; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 7px 0 0 7px; }
+.seg button:last-child { border-radius: 0 7px 7px 0; margin-left: -1px; }
+.seg button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.row label.inline { flex-direction: row; align-items: center; }
+.inline input { width: 80px; }
+#plan-loose { align-items: center; margin-bottom: 12px; color: var(--muted); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; align-items: end; }
+.points { display: grid; gap: 8px; }
+.points input { width: 110px; }
+.angles { display: grid; gap: 8px; max-width: 560px; }
+.angles .channel { grid-template-columns: 70px 1fr 92px; }
+dialog .hint + .plan { margin-top: 10px; }
+#plan-angles:not(:empty) { margin-top: 14px; }
+.plan { overflow: hidden; }
+.plan svg { display: block; margin: 0 auto; border-radius: 8px; background: #14181d; user-select: none; -webkit-user-select: none; }
+.plan .floor { fill: #14181d; }
+.plan image { opacity: .55; }
+.plan .grid { stroke: #fff; stroke-opacity: .09; fill: none; }
+.plan text { fill: #e6e9ee; font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: #14181d; stroke-width: 3px; pointer-events: none; }
+.plan .hit { fill: transparent; stroke: none; }
+.plan .can { cursor: pointer; touch-action: none; }
+.plan .body { stroke: #c9d1db; stroke-width: 2; }
+.plan .nose { stroke: #c9d1db; stroke-width: 3; }
+.plan .on .body, .plan .on .nose { stroke: #4cc2ee; stroke-width: 3; }
+.plan .lamp:focus, .plan .strip:focus { outline: none; }
+.plan .lamp:focus-visible .hit, .plan .strip:focus-visible .hit { stroke: #4cc2ee; stroke-opacity: .6; }
+.plan .strip .hit { fill: none; stroke: transparent; stroke-width: 22; }
+.plan .strip .line { fill: none; stroke: #6b7684; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.plan .strip.lit .line { stroke: #f2e6c4; filter: drop-shadow(0 0 5px #f2e6c4); }
+.plan .node { fill: #14181d; stroke: #c9d1db; stroke-width: 2; cursor: move; touch-action: none; }
+.plan .beam { pointer-events: none; mix-blend-mode: screen; }
+.plan .beam path { fill: var(--c); opacity: .28; }
+.plan .beam circle { fill: var(--c); opacity: .6; }
+.plan .beam.dark { mix-blend-mode: normal; }
+.plan .beam.dark :is(path, circle) { fill: none; stroke: #6b7684; stroke-dasharray: 4 4; opacity: .7; }
+.plan .beam.miss circle { display: none; }
+.plan .glow { fill: var(--c); opacity: .35; pointer-events: none; }
+.plan .handle { cursor: move; touch-action: none; stroke: #c9d1db; stroke-width: 1.5; fill: none; }
+.plan .handle .hit { stroke: none; }
+.plan .handle.on { stroke: #4cc2ee; stroke-width: 2.5; }
+.plan.aiming svg { cursor: crosshair; touch-action: none; }

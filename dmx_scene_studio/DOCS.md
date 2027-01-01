@@ -26,6 +26,46 @@ Een overgang hapert minder als hij langer duurt. Blijft hij schokken, verlaag da
 
 Met "Spots samen bedienen" aan geldt één kleur en dimmer voor alle aangevinkte spots in de scene. In Home Assistant doet `light.dmx_alle_spots` hetzelfde, buiten een scene om.
 
+## Plattegrond
+
+1. Kies **Plattegrond**, dan **Ruimte en achtergrond**, en vul de maten in. Een plan als PNG, JPG of WebP is optioneel. Bewaar een pdf eerst als afbeelding. De breedte geldt voor de hele afbeelding.
+2. Zet armaturen op het plan via "Nog niet geplaatst" en sleep ze naar hun plek. Klik op een lamp voor de hoogte en de montage.
+3. Voeg ledstrips toe en koppel ze aan hun toestel in de app **WLED Studio** (beide apps moeten dezelfde MQTT-broker gebruiken). De presets maak je in WLED Studio. Het plan toont de naam van de preset, niet de kleur.
+
+Je kunt één WLED-toestel aan meerdere strips op het plan koppelen. Ze krijgen dan samen dezelfde preset.
+
+### Moving heads
+
+Een armatuur kan richten als zijn profiel een pan- en een tiltkanaal heeft. Kies in **Profielen** voor **Nieuw profiel** en **Begin met een moving head**, en pas de kanalen en het draaibereik aan met de handleiding. Is het strobe- of shutterkanaal in de ruststand dicht, zet de ruststand dan op de waarde voor "open".
+
+Kies bij **Plattegrond** voor **Richten**, kies een of meer heads en klik of sleep op de vloer. **Richthoogte** is de hoogte van het punt, bijvoorbeeld 1,7 voor een gezicht. Klopt de richting niet, kies dan één head en **Kalibreren**. Dat doe je één keer per head.
+
+Een scene onthoudt het punt, niet enkel de stand van de motoren. Verhang je een head, pas dan zijn plaats aan en kalibreer: de scenes wijzen weer juist.
+
+### Scene met ledstrips
+
+Kies in de scene-editor per ledstrip een preset. Annuleren zet de vorige preset terug, als de strip er een toonde.
+
+## Scene bewaren vanuit Home Assistant
+
+`sensor.dmx_plattegrond` bevat als attributen de ruimte, de armaturen, de ledstrips met hun presets en de scenes. Daarmee kan een automatisering of een AI-assistent een scene samenstellen:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: dmx_studio/scene/save/set
+  payload: >-
+    {"name": "Welkom", "fade": 2, "show": true,
+     "lights": {"Head 1": {"color": "#ff8800", "brightness": 200, "aim": [4, 2.5]}, "Spot 1": "uit"},
+     "strips": {"Track": "Warm"}}
+```
+
+- `aim` is `[van links, van boven]` in meter, met eventueel de hoogte als derde getal.
+- Per lamp kan ook `kelvin` (regelbaar wit) en `channels`, bijvoorbeeld `{"Gobo": 40}`.
+- `effect` maakt een kleurovergang: `{"colors": ["#ff0000", "#0000ff"], "fade": 5, "hold": 0, "spread": true}`.
+- Met `"show": true` wordt de scene meteen getoond. Bestaat de naam al, dan wordt die scene vervangen.
+- Het attribuut `laatste_opdracht` meldt of het gelukt is, of wat er fout was.
+
 ## In Home Assistant
 
 De app maakt één apparaat "DMX Studio" met:
@@ -36,6 +76,7 @@ De app maakt één apparaat "DMX Studio" met:
 | Keuzelijst | `select.dmx_actieve_scene` | Toont de actieve scene; "Uit" dooft alles |
 | Lamp per armatuur | `light.dmx_spot_1` | Los bedienen, met kleur en helderheid |
 | Alle spots | `light.dmx_alle_spots` | Alle spots dezelfde kleur en helderheid geven (vanaf twee spots) |
+| Plattegrond | `sensor.dmx_plattegrond` | Beschrijft de ruimte, voor het maken van scenes |
 | Master | `light.dmx_master` | Alles samen dimmen of doven |
 
 ```yaml
